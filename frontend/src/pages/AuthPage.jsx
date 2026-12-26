@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../services/api";
+import PasswordInput from "../components/PasswordInput";
 import "../App.css";
 
 function AuthPage({ initialMode = "login" }) {
@@ -245,8 +246,7 @@ function AuthPage({ initialMode = "login" }) {
           {/* Password */}
           <div className="form-group">
             <label>Password</label>
-            <input
-              type="password"
+            <PasswordInput
               name="password"
               value={form.password}
               onChange={handleChange}

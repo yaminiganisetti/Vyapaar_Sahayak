@@ -5,6 +5,7 @@ import { Save, ArrowRight } from "lucide-react";
 import api from "../services/api";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
+import PasswordInput from "../components/PasswordInput";
 
 function Settings() {
   const navigate = useNavigate();
@@ -189,35 +190,27 @@ function Settings() {
             >
               <div className="form-group">
                 <label htmlFor="cur-pw">Current Password</label>
-                <input
+                <PasswordInput
                   id="cur-pw"
-                  type="password"
+                  name="current_password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Enter current password"
                   autoComplete="current-password"
                   required
-                  style={{
-                    padding: 10,
-                    borderRadius: 8,
-                    border: "1px solid #cbd5e1",
-                  }}
                 />
               </div>
               <div className="form-group">
                 <label htmlFor="new-pw">New Password (min 8 characters)</label>
-                <input
+                <PasswordInput
                   id="new-pw"
-                  type="password"
+                  name="new_password"
                   minLength={8}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Enter new password"
                   autoComplete="new-password"
                   required
-                  style={{
-                    padding: 10,
-                    borderRadius: 8,
-                    border: "1px solid #cbd5e1",
-                  }}
                 />
               </div>
               {pwMessage && <div className="success-message">{pwMessage}</div>}
