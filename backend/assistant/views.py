@@ -3,6 +3,7 @@ import os
 
 from django.db import transaction
 from django.db.models import Count
+from django.http import HttpResponse
 from django.utils import timezone
 from openai import (
     APIConnectionError,
@@ -30,12 +31,14 @@ from .services import (
     MAX_HISTORY_MESSAGES,
     SUPPORTED_LANGUAGES,
     build_business_context,
+    clean_text_for_display,
     detect_language_from_text,
     detect_sensitive_data,
     extract_openai_error_info,
     generate_ai_response,
     make_conversation_title,
     normalize_language_code,
+    synthesize_speech_audio,
     transcribe_audio_file,
 )
 
@@ -363,6 +366,8 @@ class ChatView(APIView):
                     status=status.HTTP_502_BAD_GATEWAY,
                 )
 
+            answer = clean_text_for_display(answer)
+
             resolved_language = (
                 detect_language_from_text(
                     answer,
@@ -497,3 +502,54 @@ class TranscribeAudioView(APIView):
             )
         except Exception as error:
             return handle_openai_exception(error, "transcription")
+
+
+class SpeakView(APIView):
+    """Synthesize natural human-like MP3 speech using neural voices (edge-tts)."""
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        text = request.data.get("text", "")
+        raw_language = request.data.get("language", "auto")
+
+        if not isinstance(text, str) or not text.strip():
+            return Response(
+                {"error": "Please provide text to speak."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        cleaned_text = text.strip()[:MAX_MESSAGE_LENGTH]
+        language = (
+            (raw_language or "auto").strip().lower()
+            if isinstance(raw_language, str)
+            else "auto"
+        )
+        if language != "auto" and language not in SUPPORTED_LANGUAGES:
+            language = "auto"
+
+        try:
+            audio_bytes, resolved_lang, voice_name = synthesize_speech_audio(
+                cleaned_text,
+                language=language,
+            )
+            response = HttpResponse(audio_bytes, content_type="audio/mpeg")
+            response["Cache-Control"] = "no-store"
+            response["X-TTS-Language"] = resolved_lang
+            response["X-TTS-Voice"] = voice_name
+            return response
+        except ValueError as err:
+            return Response(
+                {"error": str(err), "code": "invalid_text"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except Exception:
+            logger.exception("Neural TTS synthesis failed.")
+            return Response(
+                {
+                    "error": "Neural voice synthesis is temporarily unavailable.",
+                    "code": "tts_unavailable",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )

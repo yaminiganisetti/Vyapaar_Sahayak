@@ -384,6 +384,54 @@ class AssistantAPITests(APITestCase):
         saved = Message.objects.filter(role="assistant").first()
         self.assertEqual(saved.language, "te")
 
+    @patch(
+        "assistant.views.synthesize_speech_audio",
+        return_value=(b"\xff\xfb\x90\x00fake-mp3", "te", "te-IN-ShrutiNeural"),
+    )
+    def test_speak_returns_neural_mp3(self, mock_synth):
+        resp = self.client.post(
+            "/api/assistant/speak/",
+            {"text": "నమస్కారం అండీ! మీకు ఎలా సహాయం చేయగలను?", "language": "auto"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp["Content-Type"], "audio/mpeg")
+        self.assertEqual(resp["X-TTS-Language"], "te")
+        self.assertEqual(resp["X-TTS-Voice"], "te-IN-ShrutiNeural")
+        self.assertEqual(resp.content, b"\xff\xfb\x90\x00fake-mp3")
+        mock_synth.assert_called_once()
+
+    @patch(
+        "assistant.views.synthesize_speech_audio",
+        side_effect=RuntimeError("TTS network error"),
+    )
+    def test_speak_handles_unavailable_tts(self, _mock_synth):
+        resp = self.client.post(
+            "/api/assistant/speak/",
+            {"text": "Hello", "language": "en"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(resp.data["code"], "tts_unavailable")
+
+    def test_clean_text_and_tts_voice_resolution(self):
+        from assistant.services import (
+            clean_text_for_display,
+            prepare_text_for_speech,
+            resolve_tts_voice,
+        )
+
+        raw = "**కొన్ని సమాచారం ఇంకా తెలియాలి**:\n- https://www.fssai.gov.in/"
+        cleaned = clean_text_for_display(raw)
+        self.assertNotIn("**", cleaned)
+        spoken = prepare_text_for_speech(raw)
+        self.assertNotIn("https://", spoken)
+        self.assertIn("fssai.gov.in", spoken)
+
+        self.assertEqual(resolve_tts_voice("నమస్కారం అండీ")[1], "te-IN-ShrutiNeural")
+        self.assertEqual(resolve_tts_voice("नमस्ते जी")[1], "hi-IN-SwaraNeural")
+        self.assertEqual(resolve_tts_voice("Hello there")[1], "en-IN-NeerjaNeural")
+
     @patch("assistant.views.generate_ai_response", return_value="Please keep sensitive data private.")
     def test_sensitive_data_warning_and_redaction(self, _mock_gen):
         resp = self.client.post(

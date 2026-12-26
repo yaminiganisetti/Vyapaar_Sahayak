@@ -1,5 +1,7 @@
+import asyncio
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 from openai import OpenAI
@@ -8,6 +10,19 @@ SUPPORTED_LANGUAGES = {
     "en": "English",
     "hi": "Hindi",
     "te": "Telugu",
+}
+
+# Natural, human-like neural voices served via edge-tts (works on every browser & OS).
+NEURAL_TTS_VOICES = {
+    "en": "en-IN-NeerjaNeural",
+    "hi": "hi-IN-SwaraNeural",
+    "te": "te-IN-ShrutiNeural",
+}
+
+NEURAL_TTS_RATES = {
+    "en": "+0%",
+    "hi": "-2%",
+    "te": "-4%",
 }
 
 ALLOWED_AUDIO_EXTENSIONS = {
@@ -600,3 +615,80 @@ def transcribe_audio_file(audio_file, language="auto", return_language=False):
     if return_language:
         return {"text": text, "language": detected_lang}
     return text
+
+
+def clean_text_for_display(text):
+    """Remove stray markdown formatting symbols so chat bubbles read cleanly."""
+    cleaned = str(text or "")
+    cleaned = re.sub(r"```[\s\S]*?```", lambda m: m.group(0).strip("`"), cleaned)
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__([^_]+)__", r"\1", cleaned)
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    cleaned = re.sub(r"^\s{0,3}#{1,6}\s*", "", cleaned, flags=re.MULTILINE)
+    cleaned = cleaned.replace("**", "")
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def prepare_text_for_speech(text):
+    """Clean markdown and shorten raw URLs so neural TTS speaks naturally."""
+    cleaned = clean_text_for_display(text)
+    cleaned = re.sub(
+        r"https?://(?:www\.)?([^/\s)]+)(?:/[^\s)]*)?",
+        r"\1",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"^\s*[-*•]\s+", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(r"[*_|~]", " ", cleaned)
+    cleaned = re.sub(r"\n+", ". ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\.\s*\.", ".", cleaned)
+    return cleaned.strip()
+
+
+def resolve_tts_voice(text, language="auto"):
+    """Pick the best neural voice based on text script first, then requested language."""
+    normalized = (language or "auto").strip().lower()
+    fallback = normalized if normalized in SUPPORTED_LANGUAGES else "en"
+    lang = detect_language_from_text(text, fallback=fallback)
+    voice = NEURAL_TTS_VOICES.get(lang, NEURAL_TTS_VOICES["en"])
+    rate = NEURAL_TTS_RATES.get(lang, "+0%")
+    return lang, voice, rate
+
+
+async def _edge_tts_to_bytes(text, voice, rate):
+    import edge_tts
+
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+    chunks = []
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio":
+            data = chunk.get("data")
+            if data:
+                chunks.append(data)
+    return b"".join(chunks)
+
+
+def synthesize_speech_audio(text, language="auto"):
+    """Generate human-like MP3 speech bytes using Microsoft neural voices via edge-tts."""
+    spoken_text = prepare_text_for_speech(text)
+    if not spoken_text:
+        raise ValueError("Text for speech synthesis is empty.")
+
+    lang, voice, rate = resolve_tts_voice(spoken_text, language=language)
+
+    try:
+        asyncio.get_running_loop()
+        # Running inside an active event loop (e.g., ASGI): isolate in a worker thread.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            audio_bytes = executor.submit(
+                lambda: asyncio.run(_edge_tts_to_bytes(spoken_text, voice, rate))
+            ).result(timeout=30)
+    except RuntimeError:
+        audio_bytes = asyncio.run(_edge_tts_to_bytes(spoken_text, voice, rate))
+
+    if not audio_bytes:
+        raise RuntimeError("Neural TTS returned empty audio.")
+
+    return audio_bytes, lang, voice

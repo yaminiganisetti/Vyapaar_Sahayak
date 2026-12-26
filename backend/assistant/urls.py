@@ -4,12 +4,14 @@ from .views import (
     ChatView,
     ConversationDetailView,
     ConversationListCreateView,
+    SpeakView,
     TranscribeAudioView,
 )
 
 urlpatterns = [
     path("chat/", ChatView.as_view(), name="ai_chat"),
     path("transcribe/", TranscribeAudioView.as_view(), name="transcribe_audio"),
+    path("speak/", SpeakView.as_view(), name="speak_audio"),
     path(
         "conversations/",
         ConversationListCreateView.as_view(),

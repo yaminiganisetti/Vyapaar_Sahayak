@@ -1,6 +1,10 @@
 // Pluggable TTS abstraction.
-// Uses browser SpeechSynthesis by default so a dedicated backend/cloud TTS
-// provider can be swapped in later without changing UI components.
+// Primary: server-side neural TTS (/api/assistant/speak/ via edge-tts) which delivers
+// human-like Telugu (te-IN-ShrutiNeural), Hindi (hi-IN-SwaraNeural), and Indian English
+// (en-IN-NeerjaNeural) audio on every browser and OS (no local voice install required).
+// Fallback: browser SpeechSynthesis if the neural endpoint is temporarily unreachable.
+
+import api from "./api";
 
 export const SPEECH_LOCALES = {
   en: "en-IN",
@@ -23,9 +27,49 @@ const SPEECH_RATES = {
 const MAX_CHUNK_LENGTH = 200;
 
 let activePlaybackId = 0;
+let activeAudio = null;
+let activeAudioUrl = null;
+let activeAbortController = null;
+
+function isBrowserSpeechSupported() {
+  return typeof window !== "undefined" && "speechSynthesis" in window;
+}
 
 export function isTtsSupported() {
-  return typeof window !== "undefined" && "speechSynthesis" in window;
+  return typeof window !== "undefined" && (typeof Audio !== "undefined" || isBrowserSpeechSupported());
+}
+
+function cleanupAudio() {
+  if (activeAbortController) {
+    try {
+      activeAbortController.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    activeAbortController = null;
+  }
+
+  if (activeAudio) {
+    try {
+      activeAudio.onplay = null;
+      activeAudio.onended = null;
+      activeAudio.onerror = null;
+      activeAudio.pause();
+      activeAudio.src = "";
+    } catch {
+      // Ignore audio teardown errors
+    }
+    activeAudio = null;
+  }
+
+  if (activeAudioUrl) {
+    try {
+      URL.revokeObjectURL(activeAudioUrl);
+    } catch {
+      // Ignore URL revoke errors
+    }
+    activeAudioUrl = null;
+  }
 }
 
 function scoreVoice(voice, preferredLocale, baseLang) {
@@ -41,7 +85,6 @@ function scoreVoice(voice, preferredLocale, baseLang) {
     return 0;
   }
 
-  // Prefer higher-quality neural/natural/Google voices when available.
   if (name.includes("natural") || name.includes("neural") || name.includes("online")) {
     score += 30;
   }
@@ -59,7 +102,7 @@ function scoreVoice(voice, preferredLocale, baseLang) {
 }
 
 export function findBestVoice(langCode) {
-  if (!isTtsSupported()) return null;
+  if (!isBrowserSpeechSupported()) return null;
 
   const voices = window.speechSynthesis.getVoices() || [];
   if (!voices.length) return null;
@@ -82,7 +125,7 @@ export function findBestVoice(langCode) {
 }
 
 function waitForVoices(timeoutMs = 600) {
-  if (!isTtsSupported()) return Promise.resolve([]);
+  if (!isBrowserSpeechSupported()) return Promise.resolve([]);
   const existing = window.speechSynthesis.getVoices() || [];
   if (existing.length > 0) return Promise.resolve(existing);
 
@@ -102,9 +145,7 @@ function waitForVoices(timeoutMs = 600) {
 
 export function prepareTextForSpeech(text) {
   return String(text || "")
-    // Convert raw URLs into speakable domain names (e.g., udyamregistration.gov.in)
     .replace(/https?:\/\/(?:www\.)?([^/\s)]+)(?:\/[^\s)]*)?/gi, "$1")
-    // Strip markdown formatting symbols that TTS reads literally
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]*)`/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
@@ -112,7 +153,6 @@ export function prepareTextForSpeech(text) {
     .replace(/^#{1,6}\s*/gm, "")
     .replace(/^\s*[-*•]\s+/gm, "")
     .replace(/[*_|~]/g, " ")
-    // Replace line breaks with natural pauses
     .replace(/\n+/g, ". ")
     .replace(/\s+/g, " ")
     .replace(/\.\s*\./g, ".")
@@ -136,7 +176,6 @@ export function splitIntoSpeechChunks(text, maxLength = MAX_CHUNK_LENGTH) {
       chunks.push(current);
       current = sentence;
     } else if (!current && sentence.length > maxLength) {
-      // Split an extra-long sentence safely on commas/spaces.
       const parts = sentence.split(/(?<=,)\s+|\s+/);
       for (const part of parts) {
         if (!part) continue;
@@ -158,30 +197,28 @@ export function splitIntoSpeechChunks(text, maxLength = MAX_CHUNK_LENGTH) {
 
 export function stopSpeaking() {
   activePlaybackId += 1;
-  if (isTtsSupported()) {
+  cleanupAudio();
+  if (isBrowserSpeechSupported()) {
     window.speechSynthesis.cancel();
   }
 }
 
-export function speakText(text, language = "en", callbacks = {}) {
+function speakWithBrowserFallback(text, language, playbackId, callbacks = {}) {
   const { onStart, onEnd, onError, onWarning } = callbacks;
 
-  if (!isTtsSupported()) {
-    onWarning?.("Text-to-speech is not supported in this browser.");
+  if (!isBrowserSpeechSupported()) {
+    onWarning?.("Voice playback is temporarily unavailable. Please try again.");
     onEnd?.();
-    return false;
+    return;
   }
 
   const chunks = splitIntoSpeechChunks(text);
   if (!chunks.length) {
     onEnd?.();
-    return false;
+    return;
   }
 
-  stopSpeaking();
-  const playbackId = activePlaybackId;
-
-  const beginPlayback = () => {
+  const beginFallback = () => {
     if (playbackId !== activePlaybackId) return;
 
     const preferredLocale = SPEECH_LOCALES[language] || "en-IN";
@@ -192,7 +229,7 @@ export function speakText(text, language = "en", callbacks = {}) {
       onWarning?.("");
     } else if (language === "te") {
       onWarning?.(
-        "No Telugu (తెలుగు) voice is installed in this browser. For clear Telugu speech, please use Chrome or Edge with a Telugu voice enabled in your device settings."
+        "Cloud Telugu voice is temporarily unavailable and no Telugu voice is installed in this browser."
       );
     } else if (language !== "en") {
       onWarning?.(
@@ -246,7 +283,6 @@ export function speakText(text, language = "en", callbacks = {}) {
 
       utterance.onerror = (event) => {
         if (playbackId !== activePlaybackId) return;
-        // Ignore intentional cancel events triggered by stopSpeaking()
         if (event?.error === "canceled" || event?.error === "interrupted") {
           finishOnce(onEnd);
           return;
@@ -264,12 +300,114 @@ export function speakText(text, language = "en", callbacks = {}) {
     speakNextChunk();
   };
 
-  // Voices often load asynchronously in Chrome/Edge; wait briefly if empty.
   if ((window.speechSynthesis.getVoices() || []).length > 0) {
-    beginPlayback();
+    beginFallback();
   } else {
-    waitForVoices().then(beginPlayback);
+    waitForVoices().then(beginFallback);
+  }
+}
+
+export function speakText(text, language = "auto", callbacks = {}) {
+  const { onStart, onEnd, onError, onWarning } = callbacks;
+
+  const cleanText = prepareTextForSpeech(text);
+  if (!cleanText) {
+    onEnd?.();
+    return false;
   }
 
+  stopSpeaking();
+  const playbackId = activePlaybackId;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  activeAbortController = controller;
+
+  onWarning?.("");
+
+  const playNeuralAudio = async () => {
+    try {
+      const response = await api.post(
+        "assistant/speak/",
+        {
+          text: String(text || "").trim(),
+          language: language || "auto",
+        },
+        {
+          responseType: "blob",
+          signal: controller?.signal,
+        }
+      );
+
+      if (playbackId !== activePlaybackId) return;
+      activeAbortController = null;
+
+      const blob = response.data;
+      if (!blob || blob.size === 0 || typeof Audio === "undefined") {
+        throw new Error("Empty neural TTS audio response.");
+      }
+
+      const objectUrl = URL.createObjectURL(blob);
+      activeAudioUrl = objectUrl;
+      const audio = new Audio(objectUrl);
+      activeAudio = audio;
+
+      let finished = false;
+      const finishOnce = (cb) => {
+        if (finished) return;
+        finished = true;
+        if (playbackId === activePlaybackId) {
+          cleanupAudio();
+        }
+        cb?.();
+      };
+
+      audio.onplay = () => {
+        if (playbackId === activePlaybackId) {
+          onWarning?.("");
+          onStart?.();
+        }
+      };
+
+      audio.onended = () => {
+        finishOnce(onEnd);
+      };
+
+      audio.onerror = () => {
+        if (playbackId !== activePlaybackId) return;
+        cleanupAudio();
+        speakWithBrowserFallback(text, language === "auto" ? "en" : language, playbackId, {
+          onStart,
+          onEnd,
+          onError,
+          onWarning,
+        });
+      };
+
+      await audio.play();
+    } catch (err) {
+      if (playbackId !== activePlaybackId) return;
+      if (err?.code === "ERR_CANCELED" || err?.name === "AbortError" || err?.name === "CanceledError") {
+        return;
+      }
+      cleanupAudio();
+      speakWithBrowserFallback(text, language === "auto" ? "en" : language, playbackId, {
+        onStart,
+        onEnd,
+        onError,
+        onWarning,
+      });
+    }
+  };
+
+  if (typeof Audio !== "undefined") {
+    playNeuralAudio();
+    return true;
+  }
+
+  speakWithBrowserFallback(text, language === "auto" ? "en" : language, playbackId, {
+    onStart,
+    onEnd,
+    onError,
+    onWarning,
+  });
   return true;
 }
