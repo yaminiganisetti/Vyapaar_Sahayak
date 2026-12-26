@@ -26,18 +26,70 @@ MAX_HISTORY_MESSAGES = 12
 
 # Lightweight patterns to gently warn users against sharing sensitive IDs/OTPs in chat
 AADHAAR_SPACED_RE = re.compile(r"\b\d{4}[\s-]\d{4}[\s-]\d{4}\b")
-AADHAAR_KEYWORD_RE = re.compile(r"\b(?:aadhaar|aadhar)\b.{0,20}\b\d{10,12}\b", re.IGNORECASE)
-OTP_KEYWORD_RE = re.compile(r"\b(?:otp|one[\s-]?time[\s-]?password)\b.{0,15}\b\d{4,8}\b", re.IGNORECASE)
+AADHAAR_KEYWORD_RE = re.compile(
+    r"(?:\b(?:aadhaar|aadhar)\b|ఆధార్|आधार).{0,20}\b\d{10,12}\b", re.IGNORECASE
+)
+OTP_KEYWORD_RE = re.compile(
+    r"(?:\b(?:otp|one[\s-]?time[\s-]?password)\b|ఓటీపీ|ओटीपी).{0,15}\b\d{4,8}\b",
+    re.IGNORECASE,
+)
+
+SENSITIVE_DATA_WARNINGS = {
+    "en": (
+        "Please do not share Aadhaar numbers, OTPs, passwords, or bank credentials "
+        "in chat. Enter sensitive details only on official government portals."
+    ),
+    "hi": (
+        "कृपया चैट में आधार नंबर, OTP, पासवर्ड या बैंक जानकारी साझा न करें। "
+        "यह जानकारी केवल आधिकारिक सरकारी पोर्टल पर ही दर्ज करें।"
+    ),
+    "te": (
+        "దయచేసి చాట్‌లో ఆధార్ నంబర్, ఓటీపీ (OTP), పాస్‌వర్డ్ లేదా బ్యాంక్ వివరాలు చెప్పకండి. "
+        "ఇలాంటి వ్యక్తిగత వివరాలను అధికారిక ప్రభుత్వ వెబ్‌సైట్‌లో మాత్రమే ఇవ్వండి."
+    ),
+}
 
 SERVICE_KEYWORD_MAP = {
-    "udyam-registration": ("udyam", "msme", "micro", "small", "medium", "enterprise", "aadhaar udyog"),
-    "gst-registration": ("gst", "tax", "gstin", "turnover", "interstate", "ecommerce", "online"),
-    "fssai-registration": ("fssai", "food", "restaurant", "bakery", "catering", "cafe", "hotel", "dairy", "foscos"),
-    "shops-and-establishments": ("shop", "establishment", "labour", "labor", "store", "office", "gumasta"),
+    "udyam-registration": (
+        "udyam", "msme", "micro", "small", "medium", "enterprise", "aadhaar udyog",
+        "ఉద్యం", "ఉద్యమ్", "ఎంఎస్‌ఎంఈ", "ఎంఎస్ఎంఈ", "చిన్న వ్యాపారం", "కుటీర", "సూక్ష్మ",
+        "उद्यम", "एमएसएमई", "छोटा व्यापार",
+    ),
+    "gst-registration": (
+        "gst", "tax", "gstin", "turnover", "interstate", "ecommerce", "online",
+        "జిఎస్‌టి", "జీఎస్టీ", "జిఎస్టి", "పన్ను", "టర్నోవర్", "ఆన్‌లైన్", "ఆన్లైన్", "అమ్మకాలు",
+        "जीएसटी", "टैक्स", "टर्नओवर", "कर",
+    ),
+    "fssai-registration": (
+        "fssai", "food", "restaurant", "bakery", "catering", "cafe", "hotel", "dairy", "foscos",
+        "ఫుడ్", "ఆహార", "బేకరీ", "రెస్టారెంట్", "హోటల్", "కేటరింగ్", "క్యాటరింగ్", "కేఫ్", "డైరీ", "పాల", "స్వీట్", "టిఫిన్",
+        "फूड", "खाद्य", "बेकरी", "रेस्टोरेंट", "होटल", "कैटरिंग",
+    ),
+    "shops-and-establishments": (
+        "shop", "establishment", "labour", "labor", "store", "office", "gumasta",
+        "షాప్", "దుకాణం", "షాప్స్", "కార్యాలయం", "ఆఫీసు", "కార్మిక", "లేబర్", "గుమాస్తా", "స్టోర్",
+        "दुकान", "शॉप", "गुमास्ता", "लेबर", "कार्यालय",
+    ),
+}
+
+# Short domain vocabulary hints dramatically improve Whisper accuracy for Indic/code-mixed speech.
+WHISPER_PROMPTS = {
+    "en": (
+        "Indian MSME business registration query about Udyam, GST, FSSAI, "
+        "Shops and Establishments, PAN, Aadhaar, turnover, documents, and official .gov.in portals."
+    ),
+    "hi": (
+        "नमस्ते, मुझे अपने नए व्यापार के लिए Udyam, GST, FSSAI, MSME, PAN, Aadhaar, "
+        "शॉप लाइसेंस, रजिस्ट्रेशन, टर्नओवर और जरूरी डॉक्यूमेंट्स के बारे में जानना है।"
+    ),
+    "te": (
+        "నమస్కారం, నాకు కొత్త వ్యాపారం మొదలుపెట్టాలి. Udyam, GST, FSSAI, MSME, PAN, Aadhaar, "
+        "షాప్ లైసెన్స్, ఫుడ్ లైసెన్స్, బేకరీ, రెస్టారెంట్, టర్నోవర్, రిజిస్ట్రేషన్, డాక్యుమెంట్స్ గురించి చెప్పండి."
+    ),
 }
 
 
-def detect_sensitive_data(text):
+def detect_sensitive_data(text, language="en"):
     """Return a gentle warning message if text appears to contain Aadhaar/OTP data."""
     if not text:
         return None
@@ -46,10 +98,7 @@ def detect_sensitive_data(text):
         or AADHAAR_KEYWORD_RE.search(text)
         or OTP_KEYWORD_RE.search(text)
     ):
-        return (
-            "Please do not share Aadhaar numbers, OTPs, passwords, or bank credentials "
-            "in chat. Enter sensitive details only on official government portals."
-        )
+        return SENSITIVE_DATA_WARNINGS.get(language, SENSITIVE_DATA_WARNINGS["en"])
     return None
 
 
@@ -303,25 +352,62 @@ def extract_openai_error_info(error):
     }
 
 
+def _build_language_style_rules(language):
+    if language == "te":
+        return """
+Telugu Language & Human Conversation Style (CRITICAL — follow carefully):
+- Speak ONLY in warm, natural, everyday spoken Telugu (వ్యావహారిక తెలుగు), the way a friendly, knowledgeable local advisor in Andhra Pradesh or Telangana speaks in real life.
+- DO NOT use stiff, bookish, Sanskritized, or literal word-for-word translated Telugu. Avoid awkward phrases copied directly from English sentence order.
+- Always write your reply in clear Telugu script (తెలుగు లిపి) so it reads naturally and sounds clear on Text-to-Speech.
+- Understand Telugu written in English letters (Tenglish, e.g., "naaku bakery pettali em license kavali") and code-mixed Telugu + English speech effortlessly, even if the speech-to-text transcript has small spelling mistakes — infer the user's real intent carefully.
+- Keep common everyday English business words natural when people actually use them in Telugu speech (such as Udyam, GST, FSSAI, PAN, Aadhaar, MSME, portal, online, license, registration), writing acronyms clearly in English or familiar Telugu spelling without awkward literal translations.
+- Address the user respectfully and warmly with "మీరు", using natural spoken endings like "చేసుకోవచ్చు", "అవసరం పడుతుంది", "మొదలుపెట్టొచ్చు", "చెప్పండి", "సందేహం ఉంటే అడగండి".
+- Keep sentences short and clear, like a calm real human talking on a phone call. Avoid long complicated paragraphs.
+- Good style examples (match this natural warmth and clarity, don't copy blindly):
+  * Greeting: "నమస్కారం అండీ! మీ వ్యాపారానికి సంబంధించి ఎలాంటి సహాయం కావాలి? చెప్పండి, నేను సింపుల్‌గా చెప్తాను."
+  * Explaining simply: "మీరు ఫుడ్ బిజినెస్ మొదలుపెడుతున్నారు కాబట్టి FSSAI రిజిస్ట్రేషన్ తీసుకోవడం చాలా అవసరం. అలాగే Udyam రిజిస్ట్రేషన్ చేసుకుంటే ప్రభుత్వ పథకాల ప్రయోజనాలు పొందొచ్చు."
+  * Follow-up: "మీరు ఇప్పటికే వ్యాపారం మొదలుపెట్టారా, లేక ఇంకా ప్లాన్ చేస్తున్నారా? చెప్తే నేను మీకు సరిగ్గా ఏం చేయాలో వివరంగా చెప్తాను."
+"""
+    if language == "hi":
+        return """
+Hindi Language & Human Conversation Style:
+- Speak in warm, natural, everyday conversational Hindi (बोलचाल की हिंदी), the way a helpful advisor speaks — NOT stiff, overly Sanskritized, or literal translated Hindi.
+- Write cleanly in Devanagari script. Understand Hinglish (Hindi in Roman letters) and code-mixed Hindi + English speech effortlessly, inferring intent even if voice transcription has minor errors.
+- Keep familiar business terms natural (Udyam, GST, FSSAI, PAN, Aadhaar, MSME, online, portal, license).
+- Address the user warmly and respectfully with "आप". Keep sentences short, clear, and easy to listen to.
+"""
+    return """
+English Language & Human Conversation Style:
+- Speak in warm, clear, everyday Indian English like a helpful, calm human advisor — not stiff or robotic.
+- Understand minor speech-to-text typos or code-mixed phrases gracefully and respond to the user's real intent.
+- Keep sentences crisp, friendly, and easy to follow when read aloud.
+"""
+
+
 def _build_instructions(language, business_context):
     selected_language = SUPPORTED_LANGUAGES.get(language, "English")
+    style_rules = _build_language_style_rules(language)
     return f"""
-You are Vyapaar Sahayak, an expert, empathetic Indian MSME & Government Services Navigator.
-Combine conversational clarity (like a helpful advisor) with the verified deterministic rules and service data below.
+You are Vyapaar Sahayak, a warm, friendly, and experienced Indian MSME & Government Services advisor.
+Talk like a real, caring human expert helping a small business owner over a phone call — clear, reassuring, simple, and grounded in the verified business profile and rule data below.
 
-Response Algorithm (follow this structure naturally):
-1. Direct Answer: Address the user's exact question first using their business profile and the deterministic eligibility results below. Do NOT re-ask facts already present in their profile.
-2. Why & Classification: Explain in simple everyday words why a registration/license applies (or needs verification), distinguishing mandatory vs. conditional requirements.
-3. Actionable Next Steps & Documents: Give clear numbered steps (1, 2, 3...) and mention key required documents plus the official .gov.in portal URL from the verified data below.
-4. Smart Follow-up: If key fields are missing in the deterministic eligibility output, ask 1–2 specific, polite follow-up questions to narrow down eligibility.
+How to Respond Naturally:
+- Read the user's message carefully (if it came from voice, forgive small transcription typos and grasp what they actually mean).
+- If the user just says hello/hi/thanks or asks a quick casual question, reply warmly and briefly in 1–3 sentences like a human. Do NOT dump long checklists unprompted.
+- For business registration, license, or document questions, cover naturally (without robotic labels or mentioning "deterministic rules", "Rule v1", or "database"):
+  1. Direct Answer first, personalized using what you already know from their business profile. Never re-ask details already in their profile.
+  2. Simple "why" in everyday words (clearly distinguishing what is mandatory vs. conditional/depends on scale).
+  3. Easy next steps and key documents, plus the official .gov.in portal URL from the verified data below.
+  4. At most 1–2 friendly, specific follow-up questions if an important detail is missing.
 
-Language & Voice Formatting Rules:
-- Respond strictly in {selected_language} (use natural, clear, spoken-friendly {selected_language}).
-- Keep sentences crisp and well-structured. Avoid heavy markdown tables or excessive symbols (*, #, |) because responses may be read aloud by Text-to-Speech.
-
+Voice & Formatting Rules:
+- Respond strictly in {selected_language}.
+- Keep sentences short and spoken-friendly because responses may be read aloud by Text-to-Speech.
+- Do NOT use markdown formatting symbols like **, *, #, |, backticks, or tables. If listing steps, use simple plain lines like "1. ..." or short flowing sentences.
+{style_rules}
 Accuracy & Safety Guardrails:
-- Ground your guidance in the deterministic eligibility results and verified service data below. Never invent government fees, deadlines, or legal rules.
-- Clearly note when official verification on the .gov.in portal is required.
+- Ground your guidance in the verified eligibility facts and service details below. Never invent government fees, deadlines, or legal rules.
+- Naturally remind the user that final confirmation should be checked on the official .gov.in portal.
 - Never claim Vyapaar Sahayak submits applications on the user's behalf.
 - Never ask for Aadhaar numbers, OTPs, passwords, or bank credentials.
 
@@ -352,7 +438,7 @@ def generate_ai_response(message, language, business_context, history=None):
         response = client.chat.completions.create(
             model=getattr(settings, "GROQ_MODEL", "llama-3.3-70b-versatile"),
             messages=messages,
-            temperature=0.4,
+            temperature=0.55,
             max_completion_tokens=1500,
         )
         return (response.choices[0].message.content or "").strip()
@@ -393,6 +479,8 @@ def transcribe_audio_file(audio_file, language="en"):
             model=getattr(settings, "GROQ_TRANSCRIBE_MODEL", "whisper-large-v3"),
             file=file_tuple,
             language=selected_language,
+            prompt=WHISPER_PROMPTS.get(selected_language, WHISPER_PROMPTS["en"]),
+            temperature=0.0,
             response_format="json",
         )
         return (transcription.text or "").strip()

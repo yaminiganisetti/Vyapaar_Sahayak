@@ -335,7 +335,7 @@ class ChatView(APIView):
             ]
 
         business_context = build_business_context(request.user, cleaned_message)
-        safety_warning = detect_sensitive_data(cleaned_message)
+        safety_warning = detect_sensitive_data(cleaned_message, language=language)
 
         try:
             answer = generate_ai_response(

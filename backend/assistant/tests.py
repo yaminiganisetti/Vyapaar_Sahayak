@@ -309,12 +309,41 @@ class AssistantAPITests(APITestCase):
         self.assertEqual(ans, "Groq guidance")
         _, chat_kwargs = mock_client.chat.completions.create.call_args
         self.assertEqual(chat_kwargs["messages"][0]["role"], "system")
+        self.assertIn("వ్యావహారిక తెలుగు", chat_kwargs["messages"][0]["content"])
+        self.assertIn("Tenglish", chat_kwargs["messages"][0]["content"])
 
         audio = SimpleUploadedFile("clip.webm", b"webm-bytes", content_type="audio/webm")
         txt = transcribe_audio_file(audio, "te")
         self.assertEqual(txt, "Vanakkam")
         _, trans_kwargs = mock_client.audio.transcriptions.create.call_args
         self.assertEqual(trans_kwargs["language"], "te")
+        self.assertEqual(trans_kwargs["temperature"], 0.0)
+        self.assertIn("Udyam", trans_kwargs["prompt"])
+        self.assertIn("నమస్కారం", trans_kwargs["prompt"])
+
+    @patch("assistant.views.generate_ai_response", return_value="దయచేసి వ్యక్తిగత వివరాలు చెప్పకండి.")
+    def test_sensitive_data_warning_and_redaction_telugu(self, _mock_gen):
+        resp = self.client.post(
+            self.chat_url,
+            {"message": "నా ఆధార్ నంబర్ 123456789012", "language": "te"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("safety_warning", resp.data)
+        self.assertIn("ఆధార్", resp.data["safety_warning"])
+        saved = Message.objects.filter(role="user").first()
+        self.assertNotIn("123456789012", saved.content)
+
+    def test_build_business_context_matches_telugu_keywords(self):
+        from django.core.management import call_command
+        from assistant.services import build_business_context
+
+        call_command("seed_services", verbosity=0)
+        call_command("seed_eligibility_rules", verbosity=0)
+
+        ctx = build_business_context(self.user, "నాకు బేకరీ ఫుడ్ లైసెన్స్ మరియు జీఎస్టీ గురించి చెప్పండి")
+        self.assertIn("https://www.fssai.gov.in/", ctx)
+        self.assertIn("https://www.gst.gov.in/", ctx)
 
     @patch("assistant.views.generate_ai_response", return_value="Please keep sensitive data private.")
     def test_sensitive_data_warning_and_redaction(self, _mock_gen):

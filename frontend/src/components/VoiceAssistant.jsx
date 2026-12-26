@@ -16,11 +16,56 @@ import { isTtsSupported, speakText, stopSpeaking as cancelTts } from "../service
 import "./VoiceAssistant.css";
 
 const SPEECH_THRESHOLD = 0.025; // RMS amplitude threshold for speech onset
-const SILENCE_DURATION_MS = 1600; // Auto-stop after 1.6s of silence post-speech
+const SILENCE_DURATION_MS = 1900; // Slightly more breathing room for natural pauses (incl. Telugu)
 const NO_SPEECH_RESET_MS = 15000; // Reset quiet cycle without uploading noise
 const MAX_RECORDING_MS = 45000; // Hard safety cap per utterance
 const ECHO_GUARD_MS = 450; // Brief delay after TTS ends before reopening mic
 const VAD_POLL_MS = 80;
+
+const SUPPORTED_LANG_CODES = new Set(["en", "hi", "te"]);
+
+const UI_COPY = {
+  en: {
+    emptyTitle: "How can I help your business today?",
+    emptyVoice:
+      "Click Start Conversation and speak naturally in English, Hindi, or Telugu. I'll detect when you pause, answer aloud, and listen again automatically.",
+    emptyText:
+      "Type your question about Udyam, GST, FSSAI, or Shops & Establishments registrations.",
+    placeholder: "Ask about Udyam, GST, FSSAI, documents, or eligibility...",
+    transcribing: "Transcribing your speech...",
+    uploading: "Uploading audio...",
+    thinking: "Preparing guidance...",
+    listening: "Listening for speech...",
+    recording: "Capturing speech...",
+    speaking: "AI speaking (mic muted)",
+  },
+  hi: {
+    emptyTitle: "आज मैं आपके व्यापार में कैसे मदद कर सकता हूँ?",
+    emptyVoice:
+      "Start Conversation दबाएं और अपनी भाषा में आराम से बोलें। मैं सुनकर आसान हिंदी में जवाब दूँगा।",
+    emptyText: "Udyam, GST, FSSAI या शॉप लाइसेंस से जुड़ा अपना सवाल लिखें।",
+    placeholder: "Udyam, GST, FSSAI या डॉक्यूमेंट्स के बारे में पूछें...",
+    transcribing: "आपकी आवाज़ समझ रहा हूँ...",
+    uploading: "ऑडियो भेजा जा रहा है...",
+    thinking: "जवाब तैयार कर रहा हूँ...",
+    listening: "आपकी आवाज़ सुन रहा हूँ...",
+    recording: "आप बोल रहे हैं...",
+    speaking: "AI बोल रहा है (माइक बंद)",
+  },
+  te: {
+    emptyTitle: "ఈరోజు మీ వ్యాపారానికి ఎలాంటి సహాయం కావాలి?",
+    emptyVoice:
+      "Start Conversation నొక్కి తెలుగులో సహజంగా మాట్లాడండి. నేను స్పష్టంగా విని, సింపుల్ తెలుగులో సమాధానం చెప్తాను.",
+    emptyText: "Udyam, GST, FSSAI లేదా షాప్ లైసెన్స్ గురించి మీ ప్రశ్న టైప్ చేయండి.",
+    placeholder: "Udyam, GST, FSSAI, డాక్యుమెంట్స్ లేదా అర్హత గురించి అడగండి...",
+    transcribing: "మీ మాటలను స్పష్టంగా రాసుకుంటున్నాను...",
+    uploading: "ఆడియో పంపుతున్నాను...",
+    thinking: "సమాధానం సిద్ధం చేస్తున్నాను...",
+    listening: "మీరు మాట్లాడటానికి వింటున్నాను...",
+    recording: "మీ మాటలు రికార్డ్ అవుతున్నాయి...",
+    speaking: "AI మాట్లాడుతోంది (మైక్ ఆఫ్‌లో ఉంది)",
+  },
+};
 
 const FATAL_ERROR_CODES = new Set([
   "insufficient_quota",
@@ -92,6 +137,7 @@ export default function VoiceAssistant({
   const busyRef = useRef(false);
   const discardOnStopRef = useRef(false);
   const languageRef = useRef("en");
+  const userChangedLangRef = useRef(false);
   const conversationIdRef = useRef(initialConversationId);
   const streamRef = useRef(null);
   const audioCtxRef = useRef(null);
@@ -175,9 +221,27 @@ export default function VoiceAssistant({
     [releaseMediaResources]
   );
 
-  // Load initial conversation once on mount if provided
+  // Load initial conversation once on mount if provided; otherwise default language from business profile
   useEffect(() => {
-    if (!initialConversationId) return;
+    if (!initialConversationId) {
+      let active = true;
+      api
+        .get("accounts/business-profile/")
+        .then((res) => {
+          if (!active || userChangedLangRef.current) return;
+          const prefLang = res.data?.preferred_language;
+          if (SUPPORTED_LANG_CODES.has(prefLang)) {
+            setLanguage(prefLang);
+            languageRef.current = prefLang;
+          }
+        })
+        .catch(() => {
+          // Keep default language if profile cannot be loaded
+        });
+      return () => {
+        active = false;
+      };
+    }
     if (initialConversationId === conversationIdRef.current && messages.length > 0) return;
 
     let active = true;
@@ -701,6 +765,7 @@ export default function VoiceAssistant({
   };
 
   const handleLanguageChange = (newLang) => {
+    userChangedLangRef.current = true;
     setLanguage(newLang);
     languageRef.current = newLang;
     setVoiceWarning("");
@@ -778,6 +843,7 @@ export default function VoiceAssistant({
   };
 
   const statusClass = normalizeStatusClass(status);
+  const copy = UI_COPY[language] || UI_COPY.en;
 
   return (
     <div className="voice-assistant">
@@ -853,12 +919,8 @@ export default function VoiceAssistant({
             <div className="voice-mic-circle" aria-hidden="true">
               <Mic size={30} />
             </div>
-            <h3>How can I help your business today?</h3>
-            <p>
-              {mode === "voice"
-                ? "Click Start Conversation and speak naturally in English, Hindi, or Telugu. I'll detect when you pause, answer aloud, and listen again automatically."
-                : "Type your question about Udyam, GST, FSSAI, or Shops & Establishments registrations."}
-            </p>
+            <h3>{copy.emptyTitle}</h3>
+            <p>{mode === "voice" ? copy.emptyVoice : copy.emptyText}</p>
           </div>
         ) : (
           messages.map((message, index) => (
@@ -892,10 +954,10 @@ export default function VoiceAssistant({
         {isBusy && (
           <div className="voice-processing">
             {status === "Transcribing"
-              ? "Transcribing your speech..."
+              ? copy.transcribing
               : status === "Processing audio"
-              ? "Uploading audio..."
-              : "Preparing guidance..."}
+              ? copy.uploading
+              : copy.thinking}
           </div>
         )}
 
@@ -908,11 +970,11 @@ export default function VoiceAssistant({
             {isPaused
               ? "Paused"
               : status === "Speaking"
-              ? "AI speaking (mic muted)"
+              ? copy.speaking
               : status === "Recording"
-              ? "Capturing speech..."
+              ? copy.recording
               : status === "Listening"
-              ? "Listening for speech..."
+              ? copy.listening
               : status}
           </span>
           <div className="voice-meter-track">
@@ -994,7 +1056,7 @@ export default function VoiceAssistant({
                 handleTextSubmit(e);
               }
             }}
-            placeholder="Ask about Udyam, GST, FSSAI, documents, or eligibility..."
+            placeholder={copy.placeholder}
             disabled={isBusy}
             maxLength={4000}
           />
