@@ -135,3 +135,32 @@ class AccountsAPITests(APITestCase):
 
         response = self.client.get(self.profile_url)
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_change_password_verifies_current_and_rehashes(self):
+        self.client.post(self.register_url, self.valid_payload, format="json")
+        user = User.objects.get(username="asha@example.com")
+        self.client.force_authenticate(user=user)
+
+        wrong = self.client.post(
+            "/api/accounts/change-password/",
+            {
+                "current_password": "WrongPassword123!",
+                "new_password": "NewStrongPassword#2026",
+            },
+            format="json",
+        )
+        self.assertEqual(wrong.status_code, status.HTTP_400_BAD_REQUEST)
+
+        ok = self.client.post(
+            "/api/accounts/change-password/",
+            {
+                "current_password": "StrongPassword#2026",
+                "new_password": "NewStrongPassword#2026",
+            },
+            format="json",
+        )
+        self.assertEqual(ok.status_code, status.HTTP_200_OK)
+
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("NewStrongPassword#2026"))
+        self.assertFalse(user.check_password("StrongPassword#2026"))

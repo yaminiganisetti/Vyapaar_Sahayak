@@ -4,7 +4,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import BusinessProfile
-from .serializers import BusinessProfileSerializer, RegisterSerializer
+from .serializers import (
+    BusinessProfileSerializer,
+    ChangePasswordSerializer,
+    RegisterSerializer,
+)
 
 
 class RegisterView(generics.CreateAPIView):
@@ -19,6 +23,26 @@ class LogoutView(APIView):
     def post(self, request):
         return Response(
             {"message": "Logged out successfully."},
+            status=status.HTTP_200_OK,
+        )
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        user = request.user
+        user.set_password(serializer.validated_data["new_password"])
+        user.save(update_fields=["password"])
+        return Response(
+            {"message": "Password updated successfully."},
             status=status.HTTP_200_OK,
         )
 

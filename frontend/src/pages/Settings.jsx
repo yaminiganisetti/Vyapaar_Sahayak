@@ -24,6 +24,11 @@ function Settings() {
   const [fbRating, setFbRating] = useState(5);
   const [fbMessage, setFbMessage] = useState("");
   const [fbStatus, setFbStatus] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [pwMessage, setPwMessage] = useState("");
+  const [pwError, setPwError] = useState("");
+  const [pwSaving, setPwSaving] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -143,6 +148,91 @@ function Settings() {
                 Open Business Profile <ArrowRight size={15} />
               </button>
             </div>
+          </section>
+
+          <section className="dashboard-section">
+            <h2>Change Password</h2>
+            <p className="dashboard-message" style={{ marginBottom: 14 }}>
+              Update your account password. Passwords are stored using one-way
+              salted hashing and are never stored in plain text.
+            </p>
+            <form
+              className="prefs-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setPwMessage("");
+                setPwError("");
+                setPwSaving(true);
+                try {
+                  await api.post("accounts/change-password/", {
+                    current_password: currentPassword,
+                    new_password: newPassword,
+                  });
+                  setCurrentPassword("");
+                  setNewPassword("");
+                  setPwMessage("Password updated successfully.");
+                } catch (err) {
+                  const data = err.response?.data;
+                  const firstErr =
+                    data && typeof data === "object"
+                      ? Object.values(data).flat()[0]
+                      : null;
+                  setPwError(
+                    typeof firstErr === "string"
+                      ? firstErr
+                      : "Could not update password."
+                  );
+                } finally {
+                  setPwSaving(false);
+                }
+              }}
+            >
+              <div className="form-group">
+                <label htmlFor="cur-pw">Current Password</label>
+                <input
+                  id="cur-pw"
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
+                  required
+                  style={{
+                    padding: 10,
+                    borderRadius: 8,
+                    border: "1px solid #cbd5e1",
+                  }}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="new-pw">New Password (min 8 characters)</label>
+                <input
+                  id="new-pw"
+                  type="password"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  required
+                  style={{
+                    padding: 10,
+                    borderRadius: 8,
+                    border: "1px solid #cbd5e1",
+                  }}
+                />
+              </div>
+              {pwMessage && <div className="success-message">{pwMessage}</div>}
+              {pwError && <div className="error-message">{pwError}</div>}
+              <div>
+                <button
+                  type="submit"
+                  className="voice-start-button link-btn"
+                  style={{ border: 0, cursor: "pointer" }}
+                  disabled={pwSaving}
+                >
+                  {pwSaving ? "Updating..." : "Update Password"}
+                </button>
+              </div>
+            </form>
           </section>
 
           <section className="dashboard-section">
