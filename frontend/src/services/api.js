@@ -27,9 +27,15 @@ function redirectToLogin() {
 
 api.interceptors.request.use(
   (config) => {
+    const requestUrl = config?.url || "";
+    const isPublicAuthEndpoint =
+      requestUrl.includes("accounts/login/") ||
+      requestUrl.includes("accounts/register/") ||
+      requestUrl.includes("accounts/token/refresh/");
+
     const token = localStorage.getItem("access_token");
 
-    if (token) {
+    if (token && !isPublicAuthEndpoint) {
       config.headers.Authorization = `Bearer ${token}`;
     } else {
       delete config.headers.Authorization;

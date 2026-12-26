@@ -88,6 +88,11 @@ class AccountsAPITests(APITestCase):
         self.assertEqual(insights.data["completion_percentage"], 100)
         self.assertIsNone(insights.data["next_question"])
 
+    def test_register_succeeds_even_with_stale_invalid_bearer_header(self):
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid.stale.token")
+        resp = self.client.post(self.register_url, self.valid_payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+
     def test_negative_investment_rejected(self):
         self.client.post(self.register_url, self.valid_payload, format="json")
         user = User.objects.get(username="asha@example.com")
