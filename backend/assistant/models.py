@@ -71,3 +71,26 @@ class Message(models.Model):
 
     def __str__(self):
         return f"[{self.role}] {self.content[:40]}"
+
+
+class ActionPlan(models.Model):
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="action_plans",
+    )
+    title = models.CharField(max_length=200)
+    business_goal = models.CharField(max_length=300, blank=True, default="")
+    setup_considerations = models.JSONField(default=list, blank=True)
+    recommended_services = models.JSONField(default=list, blank=True)
+    missing_eligibility_info = models.JSONField(default=list, blank=True)
+    steps = models.JSONField(default=list, blank=True)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-id"]
+
+    def __str__(self):
+        return f"{self.title} ({self.user.username})"

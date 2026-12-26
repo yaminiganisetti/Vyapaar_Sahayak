@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Keyboard,
   Mic,
@@ -116,6 +117,7 @@ export default function VoiceAssistant({
   initialConversationId = null,
   onConversationChange = null,
 }) {
+  const navigate = useNavigate();
   const [mode, setMode] = useState("voice"); // "voice" | "text"
   const [detectedLanguage, setDetectedLanguage] = useState("auto");
   const [conversationId, setConversationId] = useState(initialConversationId);
@@ -424,6 +426,7 @@ export default function VoiceAssistant({
             text: data.answer,
             source,
             language: replyLang,
+            suggestedActions: data.advisor_meta?.suggested_actions || [],
             createdAt:
               data.assistant_message?.created_at || new Date().toISOString(),
           },
@@ -928,13 +931,25 @@ export default function VoiceAssistant({
               </div>
               <p>{message.text}</p>
               {message.role === "assistant" && (
-                <button
-                  type="button"
-                  className="voice-replay-button"
-                  onClick={() => handleReplayMessage(message.text, message.language)}
-                >
-                  <Volume2 size={14} /> Listen
-                </button>
+                <div className="voice-message-actions">
+                  <button
+                    type="button"
+                    className="voice-replay-button"
+                    onClick={() => handleReplayMessage(message.text, message.language)}
+                  >
+                    <Volume2 size={14} /> Listen
+                  </button>
+                  {message.suggestedActions?.map((act) => (
+                    <button
+                      key={act.path}
+                      type="button"
+                      className="voice-action-chip"
+                      onClick={() => navigate(act.path)}
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
           ))

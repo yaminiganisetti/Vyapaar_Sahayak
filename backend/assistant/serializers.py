@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Conversation, Message
+from .models import ActionPlan, Conversation, Message
 
 
 class MessageSerializer(serializers.ModelSerializer):
@@ -60,3 +60,43 @@ class ConversationDetailSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class ActionPlanSerializer(serializers.ModelSerializer):
+    progress = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ActionPlan
+        fields = [
+            "id",
+            "title",
+            "business_goal",
+            "setup_considerations",
+            "recommended_services",
+            "missing_eligibility_info",
+            "steps",
+            "notes",
+            "progress",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "setup_considerations",
+            "recommended_services",
+            "missing_eligibility_info",
+            "progress",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_progress(self, obj):
+        steps = obj.steps if isinstance(obj.steps, list) else []
+        total = len(steps)
+        completed = sum(1 for s in steps if isinstance(s, dict) and s.get("completed"))
+        pct = round((completed / total) * 100) if total else 0
+        return {
+            "completed_count": completed,
+            "total_count": total,
+            "percentage": pct,
+        }

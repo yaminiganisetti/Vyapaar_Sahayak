@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Building2,
+  ClipboardCheck,
+  FileCheck2,
   FileText,
+  Landmark,
+  ListChecks,
   ShieldCheck,
   Utensils,
   Store,
@@ -33,6 +37,9 @@ function Dashboard() {
 
   const [business, setBusiness] = useState(null);
   const [recentChats, setRecentChats] = useState([]);
+  const [applications, setApplications] = useState([]);
+  const [checklists, setChecklists] = useState([]);
+  const [actionPlans, setActionPlans] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -41,9 +48,12 @@ function Dashboard() {
       setLoading(true);
       setError("");
 
-      const [profileRes, convRes] = await Promise.all([
+      const [profileRes, convRes, appsRes, docsRes, plansRes] = await Promise.all([
         api.get("accounts/profile/"),
         api.get("assistant/conversations/").catch(() => ({ data: [] })),
+        api.get("applications/").catch(() => ({ data: { results: [] } })),
+        api.get("documents/checklists/").catch(() => ({ data: [] })),
+        api.get("assistant/action-plans/").catch(() => ({ data: [] })),
       ]);
 
       setBusiness(profileRes.data);
@@ -51,6 +61,9 @@ function Dashboard() {
         ? convRes.data
         : convRes.data?.results || [];
       setRecentChats(chats.slice(0, 3));
+      setApplications(appsRes.data?.results || []);
+      setChecklists(Array.isArray(docsRes.data) ? docsRes.data : []);
+      setActionPlans(Array.isArray(plansRes.data) ? plansRes.data : []);
     } catch (err) {
       console.error("Dashboard profile error:", err);
 
@@ -76,14 +89,20 @@ function Dashboard() {
     Promise.all([
       api.get("accounts/profile/"),
       api.get("assistant/conversations/").catch(() => ({ data: [] })),
+      api.get("applications/").catch(() => ({ data: { results: [] } })),
+      api.get("documents/checklists/").catch(() => ({ data: [] })),
+      api.get("assistant/action-plans/").catch(() => ({ data: [] })),
     ])
-      .then(([profileRes, convRes]) => {
+      .then(([profileRes, convRes, appsRes, docsRes, plansRes]) => {
         if (!active) return;
         setBusiness(profileRes.data);
         const chats = Array.isArray(convRes.data)
           ? convRes.data
           : convRes.data?.results || [];
         setRecentChats(chats.slice(0, 3));
+        setApplications(appsRes.data?.results || []);
+        setChecklists(Array.isArray(docsRes.data) ? docsRes.data : []);
+        setActionPlans(Array.isArray(plansRes.data) ? plansRes.data : []);
         setError("");
       })
       .catch((err) => {
@@ -118,6 +137,13 @@ function Dashboard() {
 
   const recommendations = business?.recommendations || [];
   const completionPct = business?.completion_percentage ?? 0;
+  const pendingDocsCount = checklists.reduce(
+    (sum, cl) => sum + (cl.summary?.pending_count || 0),
+    0
+  );
+  const inProgressAppsCount = applications.filter(
+    (a) => !["approved", "rejected", "closed"].includes(a.status)
+  ).length;
 
   return (
     <div className="dashboard-layout">
@@ -138,8 +164,8 @@ function Dashboard() {
                 👋
               </h1>
               <p>
-                Your AI-powered navigator for government registrations,
-                eligibility checks, and MSME compliance.
+                Your AI Business Advisor for starting, registering, managing,
+                and growing your Indian MSME.
               </p>
             </div>
             <button
@@ -147,7 +173,56 @@ function Dashboard() {
               className="welcome-cta"
               onClick={() => navigate("/assistant")}
             >
-              <Mic size={17} /> Start Voice Assistant
+              <Mic size={17} /> Ask Business Advisor
+            </button>
+          </section>
+
+          {/* 5-Pillar Quick Advisor Hub */}
+          <section className="advisor-hub-grid">
+            <button
+              type="button"
+              className="advisor-hub-card"
+              onClick={() => navigate("/assistant")}
+            >
+              <Mic size={20} className="blue-text" />
+              <strong>Ask Business Advisor</strong>
+              <span>Voice or text consultation</span>
+            </button>
+            <button
+              type="button"
+              className="advisor-hub-card"
+              onClick={() => navigate("/government-services")}
+            >
+              <Landmark size={20} className="purple-text" />
+              <strong>Explore Services</strong>
+              <span>Udyam, GST, FSSAI &amp; more</span>
+            </button>
+            <button
+              type="button"
+              className="advisor-hub-card"
+              onClick={() => navigate("/eligibility")}
+            >
+              <ClipboardCheck size={20} className="green-text" />
+              <strong>Check Eligibility</strong>
+              <span>Rule-based assessment</span>
+            </button>
+            <button
+              type="button"
+              className="advisor-hub-card"
+              onClick={() => navigate("/applications")}
+            >
+              <FileText size={20} className="orange-text" />
+              <strong>Manage Applications</strong>
+              <span>{inProgressAppsCount} in progress</span>
+            </button>
+            <button
+              type="button"
+              className="advisor-hub-card"
+              onClick={() => navigate("/action-plans")}
+            >
+              <ListChecks size={20} className="blue-text" />
+              <strong>Action Plans</strong>
+              <span>{actionPlans.length} saved plan(s)</span>
             </button>
           </section>
 
@@ -156,7 +231,10 @@ function Dashboard() {
             <div className="section-heading">
               <div>
                 <h2>Your Business Profile</h2>
-                <p>Profile completion: {completionPct}%</p>
+                <p>
+                  Profile completion: {completionPct}% · Pending checklist docs:{" "}
+                  {pendingDocsCount}
+                </p>
               </div>
 
               <button
@@ -211,14 +289,8 @@ function Dashboard() {
                   </div>
 
                   <div className="business-info-card">
-                    <span>Language</span>
-                    <h3>
-                      {business.preferred_language === "hi"
-                        ? "Hindi"
-                        : business.preferred_language === "te"
-                        ? "Telugu"
-                        : "English"}
-                    </h3>
+                    <span>Pending Documents</span>
+                    <h3>{pendingDocsCount}</h3>
                   </div>
                 </div>
 
@@ -313,7 +385,7 @@ function Dashboard() {
           <section className="dashboard-section">
             <div className="section-heading">
               <div>
-                <h2>Recent Conversations</h2>
+                <h2>Recent Advisor Conversations</h2>
                 <p>Resume your saved voice and text guidance sessions.</p>
               </div>
 
@@ -334,8 +406,8 @@ function Dashboard() {
                 <div>
                   <h3>No conversations yet</h3>
                   <p>
-                    Use the voice or text assistant below to ask about Udyam,
-                    GST, FSSAI, or business licenses.
+                    Ask the Business Advisor below about starting a business,
+                    Udyam, GST, FSSAI, loans, pricing, or growth.
                   </p>
                 </div>
               </div>
@@ -367,21 +439,34 @@ function Dashboard() {
             )}
           </section>
 
-          {/* Applications overview */}
+          {/* Applications & Action Plans overview */}
           <section className="dashboard-section">
             <div className="section-heading">
               <div>
-                <h2>My Applications</h2>
-                <p>Keep track of your government service activities.</p>
+                <h2>Preparation Progress</h2>
+                <p>
+                  {applications.length} application workflow(s) ·{" "}
+                  {actionPlans.length} saved action plan(s) · {pendingDocsCount}{" "}
+                  pending document(s)
+                </p>
               </div>
 
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => navigate("/applications")}
-              >
-                View Applications <ArrowRight size={16} />
-              </button>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => navigate("/documents")}
+                >
+                  <FileCheck2 size={15} /> Checklists
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => navigate("/applications")}
+                >
+                  Applications <ArrowRight size={16} />
+                </button>
+              </div>
             </div>
 
             <div className="application-overview">
@@ -390,10 +475,14 @@ function Dashboard() {
               </div>
 
               <div>
-                <h3>Manage your applications in one place</h3>
+                <h3>
+                  {applications.length > 0
+                    ? `${inProgressAppsCount} active workflow(s) in progress`
+                    : "Start your first registration preparation workflow"}
+                </h3>
                 <p>
-                  Your prepared checklists, registration guidance, and
-                  application progress will appear here.
+                  Track your document checklists, step-by-step preparation, and
+                  official portal reference numbers in one place.
                 </p>
               </div>
             </div>
@@ -408,9 +497,9 @@ function Dashboard() {
           <div className="dashboard-notice">
             <ShieldCheck size={20} />
             <p>
-              Vyapaar Sahayak provides guidance and preparation assistance.
-              Actual registrations and submissions must be completed through the
-              relevant official government portals.
+              Vyapaar Sahayak provides business advisory and preparation
+              guidance. Actual registrations and submissions must be completed
+              through the relevant official government portals.
             </p>
           </div>
         </div>

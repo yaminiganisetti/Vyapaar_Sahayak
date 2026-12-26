@@ -9,6 +9,7 @@ import ServiceDetails from "./pages/ServiceDetails";
 import EligibilityResults from "./pages/EligibilityResults";
 import DocumentChecklist from "./pages/DocumentChecklist";
 import Applications from "./pages/Applications";
+import ActionPlans from "./pages/ActionPlans";
 import AssistantPage from "./pages/AssistantPage";
 import ConversationHistory from "./pages/ConversationHistory";
 import Notifications from "./pages/Notifications";
@@ -34,6 +35,7 @@ function App() {
         <Route path="/eligibility" element={<EligibilityResults />} />
         <Route path="/documents" element={<DocumentChecklist />} />
         <Route path="/applications" element={<Applications />} />
+        <Route path="/action-plans" element={<ActionPlans />} />
         <Route path="/notifications" element={<Notifications />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/admin-dashboard" element={<AdminDashboard />} />

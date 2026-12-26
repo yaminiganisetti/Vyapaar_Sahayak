@@ -20,8 +20,14 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .models import Conversation, Message
+from .advisor.action_planner import build_personalized_action_plan
+from .advisor.intent_classifier import (
+    classify_business_intent,
+    get_off_topic_redirect,
+)
+from .models import ActionPlan, Conversation, Message
 from .serializers import (
+    ActionPlanSerializer,
     ConversationDetailSerializer,
     ConversationListSerializer,
     MessageSerializer,
@@ -349,16 +355,29 @@ class ChatView(APIView):
                 for m in recent_messages
             ]
 
-        business_context = build_business_context(request.user, cleaned_message)
+        intent_result = classify_business_intent(cleaned_message, history=history)
         safety_warning = detect_sensitive_data(cleaned_message, language=warning_language)
 
         try:
-            answer = generate_ai_response(
-                message=cleaned_message,
-                language=ai_language,
-                business_context=business_context,
-                history=history,
-            )
+            if not intent_result["is_business_related"]:
+                redirect_lang = (
+                    warning_language
+                    if warning_language in SUPPORTED_LANGUAGES
+                    else "en"
+                )
+                answer = get_off_topic_redirect(redirect_lang)
+            else:
+                business_context = build_business_context(
+                    request.user,
+                    cleaned_message,
+                    intent_result=intent_result,
+                )
+                answer = generate_ai_response(
+                    message=cleaned_message,
+                    language=ai_language,
+                    business_context=business_context,
+                    history=history,
+                )
 
             if not answer:
                 return Response(
@@ -422,6 +441,12 @@ class ChatView(APIView):
                 "language": resolved_language,
                 "user_message": MessageSerializer(user_msg).data,
                 "assistant_message": MessageSerializer(assistant_msg).data,
+                "advisor_meta": {
+                    "is_business_related": intent_result["is_business_related"],
+                    "intent": intent_result["intent"],
+                    "category": intent_result["category"],
+                    "suggested_actions": intent_result["suggested_actions"],
+                },
             }
             if safety_warning:
                 response_payload["safety_warning"] = safety_warning
@@ -553,3 +578,60 @@ class SpeakView(APIView):
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
+
+
+class ActionPlanListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        plans = ActionPlan.objects.filter(user=request.user)
+        return Response(ActionPlanSerializer(plans, many=True).data)
+
+    def post(self, request):
+        goal = str(request.data.get("business_goal") or "").strip()
+        plan_data = build_personalized_action_plan(request.user, business_goal=goal)
+        plan = ActionPlan.objects.create(user=request.user, **plan_data)
+        return Response(
+            ActionPlanSerializer(plan).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class ActionPlanDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _get(self, user, pk):
+        return ActionPlan.objects.filter(pk=pk, user=user).first()
+
+    def get(self, request, pk):
+        plan = self._get(request.user, pk)
+        if plan is None:
+            return Response(
+                {"error": "Action plan not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(ActionPlanSerializer(plan).data)
+
+    def patch(self, request, pk):
+        plan = self._get(request.user, pk)
+        if plan is None:
+            return Response(
+                {"error": "Action plan not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        serializer = ActionPlanSerializer(plan, data=request.data, partial=True)
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    def delete(self, request, pk):
+        plan = self._get(request.user, pk)
+        if plan is None:
+            return Response(
+                {"error": "Action plan not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        plan.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

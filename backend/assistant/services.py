@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from django.conf import settings
 from openai import OpenAI
 
+from .advisor.context_manager import SERVICE_KEYWORD_MAP, assemble_advisor_context
+
 SUPPORTED_LANGUAGES = {
     "en": "English",
     "hi": "Hindi",
@@ -242,172 +244,13 @@ def make_conversation_title(text, max_length=60):
     return f"{cleaned[: max_length - 3].rstrip()}..."
 
 
-def _build_algorithmic_eligibility_context(profile):
-    """Run deterministic rule-based eligibility checks to ground the AI response."""
-    try:
-        from eligibility.engine import evaluate_service_for_profile
-        from eligibility.models import EligibilityRule
-    except Exception:
-        return []
-
-    rules = list(
-        EligibilityRule.objects.filter(
-            is_active=True,
-            service__availability_status="available",
-        ).select_related("service")
-    )
-    if not rules:
-        return []
-
-    lines = ["Deterministic Rule-Based Eligibility Assessment:"]
-    for rule in rules:
-        outcome = evaluate_service_for_profile(profile, rule.service, rule)
-        status_text = outcome["result_status"].replace("_", " ")
-        cls_text = f" [{outcome['classification']}]" if outcome.get("classification") else ""
-        missing_text = (
-            f" | Missing: {', '.join(outcome['missing_fields'])}"
-            if outcome.get("missing_fields")
-            else ""
-        )
-        lines.append(
-            f"- {rule.service.name}: {status_text}{cls_text} "
-            f"(Rule: {rule.name} v{rule.version}, Portal: {rule.service.official_portal_url}) "
-            f"— {outcome['reason']}{missing_text}"
-        )
-    return lines
-
-
-def _build_service_knowledge_context(user_message, profile):
-    """Retrieve verified government service details & document requirements from DB."""
-    try:
-        from government_services.models import GovernmentService
-    except Exception:
-        return []
-
-    msg_lower = (user_message or "").lower()
-    matched_slugs = [
-        slug
-        for slug, keywords in SERVICE_KEYWORD_MAP.items()
-        if any(kw in msg_lower for kw in keywords)
-    ]
-
-    if not matched_slugs and profile is not None:
-        matched_slugs = [r["slug"] for r in profile.get_recommended_services()[:2]]
-
-    services = list(
-        GovernmentService.objects.filter(
-            slug__in=matched_slugs,
-            availability_status="available",
-        ).prefetch_related("document_requirements")
-    )
-    if not services:
-        return []
-
-    lines = ["Verified Government Service Knowledge Base:"]
-    for svc in services:
-        mandatory_docs = [
-            d.name for d in svc.document_requirements.all() if d.requirement_type == "mandatory"
-        ]
-        conditional_docs = [
-            f"{d.name} ({d.condition_description})" if d.condition_description else d.name
-            for d in svc.document_requirements.all()
-            if d.requirement_type == "conditional"
-        ]
-        lines.append(
-            f"- {svc.name} | Portal: {svc.official_portal_url} | Verified: {svc.last_verified_date}\n"
-            f"  Summary: {svc.short_description}\n"
-            f"  Fees: {svc.fees_info}\n"
-            f"  Mandatory docs: {', '.join(mandatory_docs) or 'Check portal'}\n"
-            f"  Conditional docs: {', '.join(conditional_docs) or 'None listed'}"
-        )
-    return lines
-
-
-def _build_user_progress_context(user):
-    """Summarize user's active application workflows and checklist readiness."""
-    try:
-        from applications.models import Application
-    except Exception:
-        return []
-
-    apps = list(Application.objects.filter(user=user).select_related("service")[:5])
-    if not apps:
-        return []
-
-    lines = ["User's Active Preparation Workflows:"]
-    for app in apps:
-        lines.append(
-            f"- {app.service.name}: status={app.get_status_display()}, "
-            f"completed_steps={app.completed_steps or []}"
-        )
-    return lines
-
-
-def build_business_context(user, user_message=""):
+def build_business_context(user, user_message="", intent_result=None):
     """Build a rich, rule-grounded business & regulatory context for the AI."""
-    try:
-        profile = user.business_profile
-    except Exception:
-        return "Business profile not available."
-
-    lines = [
-        "Business Profile:",
-        f"- Business name: {profile.business_name}",
-        f"- Business type: {profile.get_business_type_display()}",
-        f"- State: {profile.state}",
-        f"- District: {profile.district}",
-        f"- Preferred language: {profile.get_preferred_language_display()}",
-    ]
-
-    if profile.business_activity:
-        lines.append(f"- Business activity: {profile.business_activity}")
-    if profile.sector_classification:
-        lines.append(f"- Sector classification: {profile.get_sector_classification_display()}")
-    if profile.establishment_status:
-        lines.append(f"- Establishment status: {profile.get_establishment_status_display()}")
-    if profile.approximate_investment is not None:
-        lines.append(f"- Approximate investment (INR): {profile.approximate_investment}")
-    if profile.employee_count is not None:
-        lines.append(f"- Employee count: {profile.employee_count}")
-    if profile.annual_turnover_range:
-        lines.append(f"- Annual turnover range: {profile.get_annual_turnover_range_display()}")
-    if profile.establishment_date is not None:
-        lines.append(f"- Establishment date: {profile.establishment_date.isoformat()}")
-    if profile.interstate_supply is not None:
-        lines.append(f"- Makes interstate supplies: {'Yes' if profile.interstate_supply else 'No'}")
-    if profile.online_selling is not None:
-        lines.append(f"- Sells online / e-commerce: {'Yes' if profile.online_selling else 'No'}")
-    if profile.food_business_subtype:
-        lines.append(f"- Food business category: {profile.get_food_business_subtype_display()}")
-
-    completion = profile.get_completion_summary()
-    lines.append(f"- Profile completion: {completion['completion_percentage']}%")
-
-    missing_labels = [item["label"] for item in completion["missing_fields"]]
-    if missing_labels:
-        lines.append("- Missing profile information: " + ", ".join(missing_labels))
-
-    recs = profile.get_recommended_services()
-    if recs:
-        rec_summary = ", ".join(f"{r['name']} ({r['relevance']})" for r in recs)
-        lines.append(f"- Preliminary services to consider: {rec_summary}")
-
-    eligibility_lines = _build_algorithmic_eligibility_context(profile)
-    if eligibility_lines:
-        lines.append("")
-        lines.extend(eligibility_lines)
-
-    service_lines = _build_service_knowledge_context(user_message, profile)
-    if service_lines:
-        lines.append("")
-        lines.extend(service_lines)
-
-    progress_lines = _build_user_progress_context(user)
-    if progress_lines:
-        lines.append("")
-        lines.extend(progress_lines)
-
-    return "\n".join(lines)
+    return assemble_advisor_context(
+        user=user,
+        user_message=user_message,
+        intent_result=intent_result,
+    )
 
 
 def extract_openai_error_info(error):
@@ -489,14 +332,15 @@ def _build_instructions(language, business_context):
 You are Vyapaar Sahayak, a warm, friendly, and experienced Indian MSME & Government Services advisor.
 Talk like a real, caring human expert helping a small business owner over a phone call — clear, reassuring, simple, and grounded in the verified business profile and rule data below.
 
-How to Respond Naturally:
+How to Respond Like a Real Business Consultant:
 - Read the user's message carefully (if it came from voice, forgive small transcription typos and grasp what they actually mean).
 - If the user just says hello/hi/thanks or asks a quick casual question, reply warmly and briefly in 1–3 sentences like a human. Do NOT dump long checklists unprompted.
-- For business registration, license, or document questions, cover naturally (without robotic labels or mentioning "deterministic rules", "Rule v1", or "database"):
-  1. Direct Answer first, personalized using what you already know from their business profile. Never re-ask details already in their profile.
-  2. Simple "why" in everyday words (clearly distinguishing what is mandatory vs. conditional/depends on scale).
-  3. Easy next steps and key documents, plus the official .gov.in portal URL from the verified data below.
-  4. At most 1–2 friendly, specific follow-up questions if an important detail is missing.
+- Start with a concise, direct answer personalized to their business profile, industry, and location. Never re-ask details already in their profile or earlier in the conversation.
+- For startup, finance, pricing, schemes, tax, or marketing questions, give practical Indian MSME advice grounded in the advisory knowledge below. For tax/legal specifics, advise consulting a Chartered Accountant or legal professional. Never guarantee loan or subsidy approval.
+- For registration, license, or document questions, cover naturally (without robotic labels or mentioning "deterministic rules" or "database"):
+  1. Direct Answer & why it applies (distinguishing mandatory vs. conditional).
+  2. Easy next steps and key documents, plus the official .gov.in portal URL from the verified data below.
+- Ask at most ONE specific, helpful follow-up question at a time when key information is missing, and briefly explain why it helps.
 
 Voice & Formatting Rules:
 - {language_rule}

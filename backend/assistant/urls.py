@@ -1,6 +1,8 @@
 from django.urls import path
 
 from .views import (
+    ActionPlanDetailView,
+    ActionPlanListCreateView,
     ChatView,
     ConversationDetailView,
     ConversationListCreateView,
@@ -21,5 +23,15 @@ urlpatterns = [
         "conversations/<int:pk>/",
         ConversationDetailView.as_view(),
         name="conversation_detail",
+    ),
+    path(
+        "action-plans/",
+        ActionPlanListCreateView.as_view(),
+        name="action_plan_list_create",
+    ),
+    path(
+        "action-plans/<int:pk>/",
+        ActionPlanDetailView.as_view(),
+        name="action_plan_detail",
     ),
 ]

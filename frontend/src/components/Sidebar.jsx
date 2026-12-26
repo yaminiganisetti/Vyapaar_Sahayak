@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   FileCheck2,
   FileText,
+  ListChecks,
   Bell,
   Settings,
   Shield,
@@ -63,6 +64,11 @@ function Sidebar() {
       name: "My Applications",
       path: "/applications",
       icon: FileText,
+    },
+    {
+      name: "Action Plans",
+      path: "/action-plans",
+      icon: ListChecks,
     },
     {
       name: "Notifications",

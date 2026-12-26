@@ -459,3 +459,71 @@ class AssistantAPITests(APITestCase):
         self.assertIn("Verified Government Service Knowledge Base:", ctx)
         self.assertIn("https://udyamregistration.gov.in/", ctx)
         self.assertIn("https://www.gst.gov.in/", ctx)
+
+    def test_off_topic_redirect_and_context_aware_business_classification(self):
+        # Pure trivia must be redirected without calling Groq/OpenAI
+        trivia = self.client.post(
+            self.chat_url,
+            {"message": "What is the capital of France?", "language": "en"},
+            format="json",
+        )
+        self.assertEqual(trivia.status_code, status.HTTP_200_OK)
+        self.assertFalse(trivia.data["advisor_meta"]["is_business_related"])
+        self.assertEqual(trivia.data["advisor_meta"]["category"], "off_topic")
+        self.assertIn("Vyapaar Sahayak", trivia.data["answer"])
+
+        # General tech question without business context -> off_topic
+        from assistant.advisor.intent_classifier import classify_business_intent
+
+        non_biz = classify_business_intent("What is Python?")
+        self.assertFalse(non_biz["is_business_related"])
+
+        # Business-automation question mentioning Python -> ALLOWED!
+        biz_py = classify_business_intent(
+            "Can I use Python to automate my business accounting?"
+        )
+        self.assertTrue(biz_py["is_business_related"])
+        self.assertEqual(biz_py["category"], "finance_management")
+
+        # Short follow-up in active conversation -> ALLOWED!
+        followup = classify_business_intent(
+            "paper bags",
+            history=[
+                {"role": "user", "content": "I want to start a manufacturing business"},
+                {"role": "assistant", "content": "What products will you manufacture?"},
+            ],
+        )
+        self.assertTrue(followup["is_business_related"])
+
+    def test_action_plan_generate_update_and_isolation(self):
+        from django.core.management import call_command
+
+        call_command("seed_services", verbosity=0)
+        call_command("seed_eligibility_rules", verbosity=0)
+
+        created = self.client.post(
+            "/api/assistant/action-plans/",
+            {"business_goal": "Expand wholesale trading in Pune"},
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        plan_id = created.data["id"]
+        self.assertGreater(len(created.data["steps"]), 0)
+
+        # Toggle first step completed
+        steps = created.data["steps"]
+        steps[0]["completed"] = True
+        patched = self.client.patch(
+            f"/api/assistant/action-plans/{plan_id}/",
+            {"steps": steps},
+            format="json",
+        )
+        self.assertEqual(patched.status_code, status.HTTP_200_OK)
+        self.assertEqual(patched.data["progress"]["completed_count"], 1)
+
+        # Cross-user isolation
+        self.client.force_authenticate(user=self.other_user)
+        self.assertEqual(
+            self.client.get(f"/api/assistant/action-plans/{plan_id}/").status_code,
+            status.HTTP_404_NOT_FOUND,
+        )

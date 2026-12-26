@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Conversation, Message
+from .models import ActionPlan, Conversation, Message
 
 
 class MessageInline(admin.TabularInline):
@@ -23,3 +23,9 @@ class MessageAdmin(admin.ModelAdmin):
     list_display = ("conversation", "role", "source", "language", "created_at")
     list_filter = ("role", "source", "language")
     search_fields = ("content", "conversation__title")
+
+
+@admin.register(ActionPlan)
+class ActionPlanAdmin(admin.ModelAdmin):
+    list_display = ("title", "user", "created_at", "updated_at")
+    search_fields = ("title", "business_goal", "user__email")
