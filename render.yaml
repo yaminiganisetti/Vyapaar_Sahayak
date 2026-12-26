@@ -37,7 +37,7 @@ services:
       - key: AI_PROVIDER
         value: auto
       - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+        value: openai/gpt-oss-120b
       - key: GROQ_TRANSCRIBE_MODEL
         value: whisper-large-v3
       - key: OPENAI_MODEL

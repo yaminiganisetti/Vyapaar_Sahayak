@@ -72,8 +72,40 @@ SERVICE_KEYWORD_MAP = {
     ),
 }
 
+TELUGU_SCRIPT_RE = re.compile(r"[\u0C00-\u0C7F]")
+DEVANAGARI_SCRIPT_RE = re.compile(r"[\u0900-\u097F]")
+
+LANGUAGE_NAME_MAP = {
+    "en": "en",
+    "english": "en",
+    "hi": "hi",
+    "hindi": "hi",
+    "te": "te",
+    "telugu": "te",
+}
+
+# Unambiguous romanized Tenglish / Hinglish words for text-mode auto-detection
+TENGLISH_STRONG_WORDS = {
+    "naaku", "naku", "kavali", "cheppandi", "cheyali", "pettali", "meeru",
+    "vyaparam", "gurinchi", "emiti", "emaina", "namaskaram", "dhanyavadalu",
+    "undhi", "unnadi", "avunu", "kaadu", "lekapothe", "chestunna", "chudandi",
+    "cheyachu", "modhalu", "modalupettali", "ela", "enti", "evaru", "ekkada",
+    "telugu", "telugulo", "ardham", "vachindi", "ivvandi", "cheppu", "nenu",
+    "maaku", "maku", "vaallu", "ippudu", "tarvata", "okati", "rendu",
+}
+HINGLISH_STRONG_WORDS = {
+    "mujhe", "mera", "meri", "kaise", "chahiye", "nahi", "namaste", "karna",
+    "vyapar", "batao", "batayein", "kripya", "aapka", "humara", "dhanyavad",
+    "samajh", "dijiye", "karen", "hoga", "milega", "shuru", "banana", "dukan",
+    "jankari", "zaroori", "dastavez", "bhasha", "kya", "hai", "hain",
+}
+
 # Short domain vocabulary hints dramatically improve Whisper accuracy for Indic/code-mixed speech.
 WHISPER_PROMPTS = {
+    "auto": (
+        "Hello, నమస్కారం, नमस्ते. Udyam, GST, FSSAI, MSME, PAN, Aadhaar, "
+        "ఫుడ్ లైసెన్స్, బేకరీ, షాప్ లైసెన్స్, రిజిస్ట్రేషన్, दुकान लाइसेंस, registration, documents."
+    ),
     "en": (
         "Indian MSME business registration query about Udyam, GST, FSSAI, "
         "Shops and Establishments, PAN, Aadhaar, turnover, documents, and official .gov.in portals."
@@ -87,6 +119,40 @@ WHISPER_PROMPTS = {
         "షాప్ లైసెన్స్, ఫుడ్ లైసెన్స్, బేకరీ, రెస్టారెంట్, టర్నోవర్, రిజిస్ట్రేషన్, డాక్యుమెంట్స్ గురించి చెప్పండి."
     ),
 }
+
+
+def normalize_language_code(raw_lang):
+    """Map Whisper language names or BCP-47 tags to supported codes ('en', 'hi', 'te')."""
+    if not raw_lang:
+        return None
+    cleaned = str(raw_lang).strip().lower()
+    if cleaned in LANGUAGE_NAME_MAP:
+        return LANGUAGE_NAME_MAP[cleaned]
+    base = cleaned.split("-")[0].split("_")[0]
+    return LANGUAGE_NAME_MAP.get(base)
+
+
+def detect_language_from_text(text, fallback="en"):
+    """Detect Telugu, Hindi, or English from script first, then strong romanized markers."""
+    if not text:
+        return fallback
+    if TELUGU_SCRIPT_RE.search(text):
+        return "te"
+    if DEVANAGARI_SCRIPT_RE.search(text):
+        return "hi"
+
+    tokens = set(re.findall(r"[a-z]+", text.lower()))
+    if not tokens:
+        return fallback
+
+    tenglish_hits = len(tokens & TENGLISH_STRONG_WORDS)
+    hinglish_hits = len(tokens & HINGLISH_STRONG_WORDS)
+
+    if tenglish_hits > 0 and tenglish_hits >= hinglish_hits:
+        return "te"
+    if hinglish_hits > 0 and hinglish_hits > tenglish_hits:
+        return "hi"
+    return fallback
 
 
 def detect_sensitive_data(text, language="en"):
@@ -353,6 +419,15 @@ def extract_openai_error_info(error):
 
 
 def _build_language_style_rules(language):
+    if language == "auto":
+        return """
+Automatic Language Mirroring (CRITICAL — follow strictly):
+- Detect the language the user actually spoke or wrote in their latest message and reply ONLY in that same language:
+  * If the user spoke/wrote Telugu OR Tenglish (Telugu in English letters, e.g., "naaku bakery pettali em license kavali"), reply strictly in warm, natural, everyday spoken Telugu (వ్యావహారిక తెలుగు) written in clear Telugu script (తెలుగు లిపి). Do NOT use stiff, bookish, or literal translated Telugu. Use respectful "మీరు" and natural spoken endings like "చేసుకోవచ్చు", "అవసరం పడుతుంది", "చెప్పండి". Keep common terms natural (Udyam, GST, FSSAI, PAN, Aadhaar, online, portal, license).
+  * If the user spoke/wrote Hindi OR Hinglish, reply strictly in warm, natural, everyday conversational Hindi (बोलचाल की हिंदी) written in Devanagari script. Use respectful "आप" and natural everyday phrasing.
+  * If the user spoke/wrote English, reply strictly in warm, clear, everyday Indian English like a helpful human advisor.
+- Match the user's language every turn—if they switch from Telugu to English, switch to English immediately; if they switch back to Telugu, switch back to Telugu immediately.
+"""
     if language == "te":
         return """
 Telugu Language & Human Conversation Style (CRITICAL — follow carefully):
@@ -385,7 +460,15 @@ English Language & Human Conversation Style:
 
 
 def _build_instructions(language, business_context):
-    selected_language = SUPPORTED_LANGUAGES.get(language, "English")
+    if language == "auto":
+        language_rule = (
+            "Respond strictly in the exact same language as the user's latest message "
+            "(Telugu script if Telugu/Tenglish, Devanagari if Hindi/Hinglish, English if English). "
+            "Ignore the user's profile preferred language if they spoke or typed a different language."
+        )
+    else:
+        selected_language = SUPPORTED_LANGUAGES.get(language, "English")
+        language_rule = f"Respond strictly in {selected_language}."
     style_rules = _build_language_style_rules(language)
     return f"""
 You are Vyapaar Sahayak, a warm, friendly, and experienced Indian MSME & Government Services advisor.
@@ -401,7 +484,7 @@ How to Respond Naturally:
   4. At most 1–2 friendly, specific follow-up questions if an important detail is missing.
 
 Voice & Formatting Rules:
-- Respond strictly in {selected_language}.
+- {language_rule}
 - Keep sentences short and spoken-friendly because responses may be read aloud by Text-to-Speech.
 - Do NOT use markdown formatting symbols like **, *, #, |, backticks, or tables. If listing steps, use simple plain lines like "1. ..." or short flowing sentences.
 {style_rules}
@@ -436,10 +519,10 @@ def generate_ai_response(message, language, business_context, history=None):
             {"role": "user", "content": message},
         ]
         response = client.chat.completions.create(
-            model=getattr(settings, "GROQ_MODEL", "llama-3.3-70b-versatile"),
+            model=getattr(settings, "GROQ_MODEL", "openai/gpt-oss-120b"),
             messages=messages,
             temperature=0.55,
-            max_completion_tokens=1500,
+            max_completion_tokens=2500,
         )
         return (response.choices[0].message.content or "").strip()
 
@@ -460,10 +543,12 @@ def generate_ai_response(message, language, business_context, history=None):
     return (response.output_text or "").strip()
 
 
-def transcribe_audio_file(audio_file, language="en"):
-    """Transcribe an uploaded audio file using Groq Whisper or OpenAI transcription."""
+def transcribe_audio_file(audio_file, language="auto", return_language=False):
+    """Transcribe an uploaded audio file with auto-detection or an explicit language."""
     provider = resolve_ai_provider()
-    selected_language = language if language in SUPPORTED_LANGUAGES else "en"
+    normalized = (language or "auto").strip().lower()
+    is_auto = normalized == "auto" or normalized not in SUPPORTED_LANGUAGES
+    selected_language = None if is_auto else normalized
     client = get_openai_client(provider)
 
     safe_name = os.path.basename(audio_file.name or "recording.webm")
@@ -475,20 +560,43 @@ def transcribe_audio_file(audio_file, language="en"):
     )
 
     if provider == "groq":
-        transcription = client.audio.transcriptions.create(
-            model=getattr(settings, "GROQ_TRANSCRIBE_MODEL", "whisper-large-v3"),
-            file=file_tuple,
-            language=selected_language,
-            prompt=WHISPER_PROMPTS.get(selected_language, WHISPER_PROMPTS["en"]),
-            temperature=0.0,
-            response_format="json",
+        params = {
+            "model": getattr(settings, "GROQ_TRANSCRIBE_MODEL", "whisper-large-v3"),
+            "file": file_tuple,
+            "prompt": WHISPER_PROMPTS["auto" if is_auto else selected_language],
+            "temperature": 0.0,
+            "response_format": "verbose_json" if is_auto else "json",
+        }
+        if selected_language:
+            params["language"] = selected_language
+
+        transcription = client.audio.transcriptions.create(**params)
+        text = (getattr(transcription, "text", "") or "").strip()
+        detected_raw = getattr(transcription, "language", None)
+        detected_lang = (
+            detect_language_from_text(
+                text,
+                fallback=normalize_language_code(detected_raw) or "en",
+            )
+            if is_auto
+            else selected_language
         )
-        return (transcription.text or "").strip()
+        if return_language:
+            return {"text": text, "language": detected_lang}
+        return text
 
-    transcription = client.audio.transcriptions.create(
-        model=getattr(settings, "OPENAI_TRANSCRIBE_MODEL", "gpt-transcribe"),
-        file=file_tuple,
-        languages=[selected_language],
+    openai_params = {
+        "model": getattr(settings, "OPENAI_TRANSCRIBE_MODEL", "gpt-transcribe"),
+        "file": file_tuple,
+    }
+    if selected_language:
+        openai_params["languages"] = [selected_language]
+
+    transcription = client.audio.transcriptions.create(**openai_params)
+    text = (getattr(transcription, "text", "") or "").strip()
+    detected_lang = (
+        detect_language_from_text(text, fallback="en") if is_auto else selected_language
     )
-
-    return (transcription.text or "").strip()
+    if return_language:
+        return {"text": text, "language": detected_lang}
+    return text

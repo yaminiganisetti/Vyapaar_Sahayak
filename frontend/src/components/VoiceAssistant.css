@@ -139,24 +139,25 @@
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
 }
 
-.voice-language {
-  display: flex;
+.voice-detected-lang {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-}
-
-.voice-language label {
-  font-size: 13px;
-  font-weight: 600;
-  color: #475569;
-}
-
-.voice-language select {
-  padding: 7px 10px;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #f1f5f9;
   border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  background: white;
-  font-size: 13px;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.voice-detected-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2563eb;
 }
 
 .voice-new-chat {

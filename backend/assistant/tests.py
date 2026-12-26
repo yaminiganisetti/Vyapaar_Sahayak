@@ -345,6 +345,45 @@ class AssistantAPITests(APITestCase):
         self.assertIn("https://www.fssai.gov.in/", ctx)
         self.assertIn("https://www.gst.gov.in/", ctx)
 
+    @patch("assistant.services.resolve_ai_provider", return_value="groq")
+    @patch("assistant.services.get_openai_client")
+    def test_service_auto_detects_language_with_verbose_json(
+        self, mock_client_factory, _mock_provider
+    ):
+        mock_client = MagicMock()
+        mock_client.audio.transcriptions.create.return_value = MagicMock(
+            text="నాకు బేకరీ లైసెన్స్ కావాలి",
+            language="telugu",
+        )
+        mock_client_factory.return_value = mock_client
+
+        from assistant.services import detect_language_from_text, transcribe_audio_file
+
+        audio = SimpleUploadedFile("clip.webm", b"webm-bytes", content_type="audio/webm")
+        result = transcribe_audio_file(audio, "auto", return_language=True)
+        self.assertEqual(result["language"], "te")
+        self.assertEqual(result["text"], "నాకు బేకరీ లైసెన్స్ కావాలి")
+        _, trans_kwargs = mock_client.audio.transcriptions.create.call_args
+        self.assertNotIn("language", trans_kwargs)
+        self.assertEqual(trans_kwargs["response_format"], "verbose_json")
+
+        self.assertEqual(detect_language_from_text("naaku bakery pettali em kavali"), "te")
+        self.assertEqual(detect_language_from_text("mujhe bakery license chahiye"), "hi")
+        self.assertEqual(detect_language_from_text("How do I apply for Udyam?"), "en")
+
+    @patch("assistant.views.generate_ai_response")
+    def test_chat_auto_language_mirrors_reply_language(self, mock_gen):
+        mock_gen.return_value = "నమస్కారం అండీ! మీ బేకరీకి FSSAI రిజిస్ట్రేషన్ అవసరం."
+        resp = self.client.post(
+            self.chat_url,
+            {"message": "naaku bakery pettali", "language": "auto", "source": "text"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["language"], "te")
+        saved = Message.objects.filter(role="assistant").first()
+        self.assertEqual(saved.language, "te")
+
     @patch("assistant.views.generate_ai_response", return_value="Please keep sensitive data private.")
     def test_sensitive_data_warning_and_redaction(self, _mock_gen):
         resp = self.client.post(

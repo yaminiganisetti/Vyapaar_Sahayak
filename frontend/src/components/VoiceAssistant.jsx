@@ -15,7 +15,7 @@ import api from "../services/api";
 import { isTtsSupported, speakText, stopSpeaking as cancelTts } from "../services/tts";
 import "./VoiceAssistant.css";
 
-const SPEECH_THRESHOLD = 0.025; // RMS amplitude threshold for speech onset
+const SPEECH_THRESHOLD = 0.018; // Sensitive enough to catch softer Telugu word onsets/endings
 const SILENCE_DURATION_MS = 1900; // Slightly more breathing room for natural pauses (incl. Telugu)
 const NO_SPEECH_RESET_MS = 15000; // Reset quiet cycle without uploading noise
 const MAX_RECORDING_MS = 45000; // Hard safety cap per utterance
@@ -23,6 +23,13 @@ const ECHO_GUARD_MS = 450; // Brief delay after TTS ends before reopening mic
 const VAD_POLL_MS = 80;
 
 const SUPPORTED_LANG_CODES = new Set(["en", "hi", "te"]);
+
+const LANGUAGE_BADGE_LABELS = {
+  auto: "Auto-detecting language",
+  en: "Detected: English",
+  hi: "Detected: Hindi (हिन्दी)",
+  te: "Detected: Telugu (తెలుగు)",
+};
 
 const UI_COPY = {
   en: {
@@ -110,7 +117,7 @@ export default function VoiceAssistant({
   onConversationChange = null,
 }) {
   const [mode, setMode] = useState("voice"); // "voice" | "text"
-  const [language, setLanguage] = useState("en");
+  const [detectedLanguage, setDetectedLanguage] = useState("auto");
   const [conversationId, setConversationId] = useState(initialConversationId);
   const [conversationTitle, setConversationTitle] = useState("New Conversation");
   const [messages, setMessages] = useState([]);
@@ -136,8 +143,6 @@ export default function VoiceAssistant({
   const speakingRef = useRef(false);
   const busyRef = useRef(false);
   const discardOnStopRef = useRef(false);
-  const languageRef = useRef("en");
-  const userChangedLangRef = useRef(false);
   const conversationIdRef = useRef(initialConversationId);
   const streamRef = useRef(null);
   const audioCtxRef = useRef(null);
@@ -148,10 +153,6 @@ export default function VoiceAssistant({
   const chunksRef = useRef([]);
   const messagesEndRef = useRef(null);
   const beginListeningRef = useRef(null);
-
-  useEffect(() => {
-    languageRef.current = language;
-  }, [language]);
 
   useEffect(() => {
     conversationIdRef.current = conversationId;
@@ -221,27 +222,9 @@ export default function VoiceAssistant({
     [releaseMediaResources]
   );
 
-  // Load initial conversation once on mount if provided; otherwise default language from business profile
+  // Load initial conversation once on mount if provided
   useEffect(() => {
-    if (!initialConversationId) {
-      let active = true;
-      api
-        .get("accounts/business-profile/")
-        .then((res) => {
-          if (!active || userChangedLangRef.current) return;
-          const prefLang = res.data?.preferred_language;
-          if (SUPPORTED_LANG_CODES.has(prefLang)) {
-            setLanguage(prefLang);
-            languageRef.current = prefLang;
-          }
-        })
-        .catch(() => {
-          // Keep default language if profile cannot be loaded
-        });
-      return () => {
-        active = false;
-      };
-    }
+    if (!initialConversationId) return;
     if (initialConversationId === conversationIdRef.current && messages.length > 0) return;
 
     let active = true;
@@ -251,7 +234,9 @@ export default function VoiceAssistant({
         if (!active) return;
         setConversationId(res.data.id);
         setConversationTitle(res.data.title || "Conversation");
-        setLanguage(res.data.language || "en");
+        if (SUPPORTED_LANG_CODES.has(res.data.language)) {
+          setDetectedLanguage(res.data.language);
+        }
         setMessages(
           (res.data.messages || []).map((m) => ({
             id: m.id,
@@ -363,11 +348,13 @@ export default function VoiceAssistant({
   );
 
   const sendMessageToAI = useCallback(
-    async (text, source) => {
+    async (text, source, hintedLanguage = null) => {
       const cleaned = String(text || "").trim();
       if (!cleaned) return false;
 
-      const activeLang = languageRef.current;
+      const optimisticLang = SUPPORTED_LANG_CODES.has(hintedLanguage)
+        ? hintedLanguage
+        : detectedLanguage;
       const optimisticId = `tmp-user-${Date.now()}`;
 
       setMessages((prev) => [
@@ -377,7 +364,7 @@ export default function VoiceAssistant({
           role: "user",
           text: cleaned,
           source,
-          language: activeLang,
+          language: optimisticLang === "auto" ? "en" : optimisticLang,
           createdAt: new Date().toISOString(),
         },
       ]);
@@ -388,9 +375,12 @@ export default function VoiceAssistant({
 
       const payload = {
         message: cleaned,
-        language: activeLang,
+        language: "auto",
         source,
       };
+      if (SUPPORTED_LANG_CODES.has(hintedLanguage)) {
+        payload.detected_language = hintedLanguage;
+      }
       if (conversationIdRef.current) {
         payload.conversation_id = conversationIdRef.current;
       }
@@ -400,6 +390,13 @@ export default function VoiceAssistant({
         if (!mountedRef.current) return false;
 
         const data = chatResponse.data;
+        const replyLang = SUPPORTED_LANG_CODES.has(data.language)
+          ? data.language
+          : SUPPORTED_LANG_CODES.has(hintedLanguage)
+          ? hintedLanguage
+          : "en";
+
+        setDetectedLanguage(replyLang);
         setConversationId(data.conversation_id);
         setConversationTitle(data.conversation_title || "Conversation");
         onConversationChange?.(data.conversation_id);
@@ -416,7 +413,7 @@ export default function VoiceAssistant({
                   role: "user",
                   text: data.user_message.content,
                   source: data.user_message.source,
-                  language: data.user_message.language,
+                  language: data.user_message.language || replyLang,
                   createdAt: data.user_message.created_at,
                 }
               : m
@@ -426,7 +423,7 @@ export default function VoiceAssistant({
             role: "assistant",
             text: data.answer,
             source,
-            language: activeLang,
+            language: replyLang,
             createdAt:
               data.assistant_message?.created_at || new Date().toISOString(),
           },
@@ -434,7 +431,7 @@ export default function VoiceAssistant({
 
         const shouldSpeak = source === "voice" || autoSpeakInTextMode;
         if (shouldSpeak && isTtsSupported()) {
-          speakAndResume(data.answer, activeLang, source === "voice");
+          speakAndResume(data.answer, replyLang, source === "voice");
         } else if (source === "voice" && sessionActiveRef.current && !pausedRef.current) {
           scheduleNextListen(ECHO_GUARD_MS);
         } else {
@@ -448,7 +445,13 @@ export default function VoiceAssistant({
         throw err;
       }
     },
-    [autoSpeakInTextMode, onConversationChange, scheduleNextListen, speakAndResume]
+    [
+      autoSpeakInTextMode,
+      detectedLanguage,
+      onConversationChange,
+      scheduleNextListen,
+      speakAndResume,
+    ]
   );
 
   const handleApiError = useCallback(
@@ -502,7 +505,7 @@ export default function VoiceAssistant({
 
         const formData = new FormData();
         formData.append("audio", audioFile);
-        formData.append("language", languageRef.current);
+        formData.append("language", "auto");
 
         setStatus("Transcribing");
         const transcriptionResponse = await api.post(
@@ -513,6 +516,14 @@ export default function VoiceAssistant({
         if (!mountedRef.current) return;
 
         const transcript = transcriptionResponse.data.text?.trim();
+        const transcribedLang = SUPPORTED_LANG_CODES.has(
+          transcriptionResponse.data.language
+        )
+          ? transcriptionResponse.data.language
+          : null;
+        if (transcribedLang) {
+          setDetectedLanguage(transcribedLang);
+        }
         if (!transcript) {
           // Quiet / unintelligible clip — resume listening cleanly without error
           busyRef.current = false;
@@ -526,7 +537,7 @@ export default function VoiceAssistant({
           return;
         }
 
-        await sendMessageToAI(transcript, "voice");
+        await sendMessageToAI(transcript, "voice", transcribedLang);
       } catch (err) {
         console.error("Voice assistant error:", err);
         handleApiError(err, "Unable to process your voice. Please try again.");
@@ -764,27 +775,11 @@ export default function VoiceAssistant({
     setErrorCode("");
   };
 
-  const handleLanguageChange = (newLang) => {
-    userChangedLangRef.current = true;
-    setLanguage(newLang);
-    languageRef.current = newLang;
-    setVoiceWarning("");
-    cancelTts();
-    speakingRef.current = false;
-
-    if (conversationIdRef.current) {
-      api
-        .patch(`assistant/conversations/${conversationIdRef.current}/`, {
-          language: newLang,
-        })
-        .catch(() => {});
-    }
-  };
-
   const handleNewConversation = () => {
     endVoiceSession("Ready");
     setConversationId(null);
     setConversationTitle("New Conversation");
+    setDetectedLanguage("auto");
     setMessages([]);
     setTextInput("");
     setError("");
@@ -819,7 +814,10 @@ export default function VoiceAssistant({
   };
 
   const handleReplayMessage = (text, msgLang) => {
-    speakText(text, msgLang || language, {
+    const fallbackLang = SUPPORTED_LANG_CODES.has(detectedLanguage)
+      ? detectedLanguage
+      : "en";
+    speakText(text, msgLang || fallbackLang, {
       onStart: () => {
         speakingRef.current = true;
         if (mountedRef.current) setStatus("Speaking");
@@ -843,7 +841,7 @@ export default function VoiceAssistant({
   };
 
   const statusClass = normalizeStatusClass(status);
-  const copy = UI_COPY[language] || UI_COPY.en;
+  const copy = UI_COPY[detectedLanguage] || UI_COPY.en;
 
   return (
     <div className="voice-assistant">
@@ -885,18 +883,9 @@ export default function VoiceAssistant({
           </button>
         </div>
 
-        <div className="voice-language">
-          <label htmlFor="voice-language">Language</label>
-          <select
-            id="voice-language"
-            value={language}
-            disabled={isBusy}
-            onChange={(event) => handleLanguageChange(event.target.value)}
-          >
-            <option value="en">English</option>
-            <option value="hi">Hindi (हिन्दी)</option>
-            <option value="te">Telugu (తెలుగు)</option>
-          </select>
+        <div className="voice-detected-lang" aria-live="polite">
+          <span className="voice-detected-dot" />
+          {LANGUAGE_BADGE_LABELS[detectedLanguage] || LANGUAGE_BADGE_LABELS.auto}
         </div>
 
         <button

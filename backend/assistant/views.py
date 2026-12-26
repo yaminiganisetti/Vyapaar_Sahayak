@@ -30,10 +30,12 @@ from .services import (
     MAX_HISTORY_MESSAGES,
     SUPPORTED_LANGUAGES,
     build_business_context,
+    detect_language_from_text,
     detect_sensitive_data,
     extract_openai_error_info,
     generate_ai_response,
     make_conversation_title,
+    normalize_language_code,
     transcribe_audio_file,
 )
 
@@ -279,7 +281,8 @@ class ChatView(APIView):
 
     def post(self, request):
         message = request.data.get("message", "")
-        language = request.data.get("language", "en")
+        raw_language = request.data.get("language", "auto")
+        hinted_language = normalize_language_code(request.data.get("detected_language"))
         source = request.data.get("source", "text")
         conversation_id = request.data.get("conversation_id")
 
@@ -296,7 +299,8 @@ class ChatView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if language not in SUPPORTED_LANGUAGES:
+        normalized_language = (raw_language or "auto").strip().lower() if isinstance(raw_language, str) else ""
+        if normalized_language != "auto" and normalized_language not in SUPPORTED_LANGUAGES:
             return Response(
                 {"error": "Unsupported language."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -307,6 +311,14 @@ class ChatView(APIView):
                 {"error": "Invalid message source."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        if normalized_language == "auto":
+            text_detected = detect_language_from_text(cleaned_message, fallback="")
+            ai_language = text_detected or hinted_language or "auto"
+            warning_language = text_detected or hinted_language or "en"
+        else:
+            ai_language = normalized_language
+            warning_language = normalized_language
 
         existing_conversation = None
         history = []
@@ -335,12 +347,12 @@ class ChatView(APIView):
             ]
 
         business_context = build_business_context(request.user, cleaned_message)
-        safety_warning = detect_sensitive_data(cleaned_message, language=language)
+        safety_warning = detect_sensitive_data(cleaned_message, language=warning_language)
 
         try:
             answer = generate_ai_response(
                 message=cleaned_message,
-                language=language,
+                language=ai_language,
                 business_context=business_context,
                 history=history,
             )
@@ -350,6 +362,15 @@ class ChatView(APIView):
                     {"error": "AI returned an empty response.", "code": "empty_response"},
                     status=status.HTTP_502_BAD_GATEWAY,
                 )
+
+            resolved_language = (
+                detect_language_from_text(
+                    answer,
+                    fallback=ai_language if ai_language in SUPPORTED_LANGUAGES else (hinted_language or "en"),
+                )
+                if normalized_language == "auto"
+                else normalized_language
+            )
 
             # Avoid storing raw Aadhaar/OTP digits if user accidentally pasted them
             stored_user_text = (
@@ -363,13 +384,13 @@ class ChatView(APIView):
                     conversation = Conversation.objects.create(
                         user=request.user,
                         title=make_conversation_title(stored_user_text),
-                        language=language,
+                        language=resolved_language,
                     )
                 else:
                     conversation = existing_conversation
                     if conversation.title == "New Conversation":
                         conversation.title = make_conversation_title(stored_user_text)
-                    conversation.language = language
+                    conversation.language = resolved_language
                     conversation.updated_at = timezone.now()
                     conversation.save(update_fields=["title", "language", "updated_at"])
 
@@ -378,14 +399,14 @@ class ChatView(APIView):
                     role="user",
                     content=stored_user_text,
                     source=source,
-                    language=language,
+                    language=resolved_language,
                 )
                 assistant_msg = Message.objects.create(
                     conversation=conversation,
                     role="assistant",
                     content=answer,
                     source=source,
-                    language=language,
+                    language=resolved_language,
                 )
 
             response_payload = {
@@ -393,7 +414,7 @@ class ChatView(APIView):
                 "conversation_title": conversation.title,
                 "message": stored_user_text,
                 "answer": answer,
-                "language": language,
+                "language": resolved_language,
                 "user_message": MessageSerializer(user_msg).data,
                 "assistant_message": MessageSerializer(assistant_msg).data,
             }
@@ -413,7 +434,8 @@ class TranscribeAudioView(APIView):
 
     def post(self, request):
         audio_file = request.FILES.get("audio")
-        language = request.data.get("language", "en")
+        raw_language = request.data.get("language", "auto")
+        language = (raw_language or "auto").strip().lower() if isinstance(raw_language, str) else ""
 
         if not audio_file:
             return Response(
@@ -421,7 +443,7 @@ class TranscribeAudioView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if language not in SUPPORTED_LANGUAGES:
+        if language != "auto" and language not in SUPPORTED_LANGUAGES:
             return Response(
                 {"error": "Unsupported language."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -447,15 +469,29 @@ class TranscribeAudioView(APIView):
             )
 
         try:
-            transcript = transcribe_audio_file(
+            result = transcribe_audio_file(
                 audio_file=audio_file,
                 language=language,
+                return_language=True,
             )
+
+            if isinstance(result, dict):
+                transcript = result.get("text", "")
+                detected_language = result.get("language") or (
+                    language if language in SUPPORTED_LANGUAGES else "en"
+                )
+            else:
+                transcript = str(result or "")
+                detected_language = (
+                    detect_language_from_text(transcript, fallback="en")
+                    if language == "auto"
+                    else language
+                )
 
             return Response(
                 {
                     "text": transcript,
-                    "language": language,
+                    "language": detected_language,
                 },
                 status=status.HTTP_200_OK,
             )
