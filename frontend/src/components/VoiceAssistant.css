@@ -327,6 +327,16 @@
   font-size: 14px;
 }
 
+.voice-inline-link {
+  color: #1d4ed8;
+  text-decoration: underline;
+  word-break: break-all;
+}
+
+.voice-inline-link:hover {
+  color: #1e40af;
+}
+
 .voice-sources-section {
   margin-top: 12px;
   padding-top: 10px;

@@ -439,6 +439,30 @@ class ChatView(APIView):
                     for s in web_search_data.get("results", [])
                 ]
 
+                if not sources_payload and intent_result.get("is_business_related"):
+                    category = intent_result.get("category", "")
+                    if category in {
+                        "registrations_licenses",
+                        "business_startup",
+                        "government_schemes",
+                        "taxation_compliance",
+                    } or any(
+                        kw in cleaned_message.lower()
+                        for kw in (
+                            "register", "registration", "license", "licence",
+                            "permission", "approval", "portal", "link", "noc",
+                            "udyam", "gst", "fssai", "shop", "trade", "scheme",
+                        )
+                    ):
+                        from .advisor.context_manager import get_relevant_official_links
+
+                        profile = getattr(request.user, "business_profile", None)
+                        sources_payload = get_relevant_official_links(
+                            cleaned_message,
+                            profile=profile,
+                            intent_result=intent_result,
+                        )
+
                 user_msg = Message.objects.create(
                     conversation=conversation,
                     role="user",

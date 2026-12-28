@@ -628,5 +628,5 @@ class AssistantAPITests(APITestCase):
         )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertFalse(resp.data["web_search_used"])
-        self.assertEqual(resp.data["sources"], [])
+        self.assertTrue(any("gst.gov.in" in s["url"] for s in resp.data["sources"]))
         self.assertEqual(resp.data["answer"], "General guidance while search is offline.")

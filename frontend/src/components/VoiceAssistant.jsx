@@ -80,6 +80,34 @@ function formatTimestamp(isoString) {
   }
 }
 
+const URL_REGEX = /(https?:\/\/[^\s<>"']+)/g;
+
+function renderMessageContent(text) {
+  if (!text) return null;
+  const parts = String(text).split(URL_REGEX);
+  return parts.map((part, index) => {
+    if (part.startsWith("http://") || part.startsWith("https://")) {
+      const match = part.match(/^(https?:\/\/[^\s<>"']*?)([.,;:!?)]*)$/);
+      const cleanUrl = match ? match[1] : part;
+      const trailing = match ? match[2] : "";
+      return (
+        <span key={`url-${index}`}>
+          <a
+            href={cleanUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="voice-inline-link"
+          >
+            {cleanUrl}
+          </a>
+          {trailing}
+        </span>
+      );
+    }
+    return <span key={`txt-${index}`}>{part}</span>;
+  });
+}
+
 export default function VoiceAssistant({ initialConversationId = null, onConversationChange }) {
   const navigate = useNavigate();
 
@@ -714,13 +742,17 @@ export default function VoiceAssistant({ initialConversationId = null, onConvers
                   </span>
                 </div>
 
-                <p>{msg.content}</p>
+                <p>{renderMessageContent(msg.content)}</p>
 
                 {isAssistant && sources.length > 0 && (
                   <div className="voice-sources-section">
                     <div className="voice-sources-header">
                       <Globe size={13} />
-                      <span>Sources</span>
+                      <span>
+                        {msg.web_search_used
+                          ? "Live Web Search Sources"
+                          : "Official Registration & Permission Links"}
+                      </span>
                     </div>
                     <div className="voice-sources-list">
                       {sources.map((src, idx) => (
