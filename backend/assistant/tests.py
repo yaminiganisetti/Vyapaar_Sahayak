@@ -495,6 +495,10 @@ class AssistantAPITests(APITestCase):
         )
         self.assertTrue(followup["is_business_related"])
 
+        # Strict business-only rejection for general non-business questions (even without explicit trivia keywords)
+        self.assertFalse(classify_business_intent("Explain quantum physics")["is_business_related"])
+        self.assertFalse(classify_business_intent("What is the weather in Hyderabad?", history=[{"role": "user", "content": "Hi"}])["is_business_related"])
+
     def test_action_plan_generate_update_and_isolation(self):
         from django.core.management import call_command
 

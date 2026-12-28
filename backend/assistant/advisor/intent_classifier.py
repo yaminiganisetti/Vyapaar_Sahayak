@@ -193,23 +193,6 @@ def classify_business_intent(message, history=None):
             "suggested_actions": [],
         }
 
-    # Short follow-ups in an active conversation (e.g., "paper bags", "small unit", "5 lakhs")
-    word_count = len(cleaned.split())
-    has_history = bool(history)
-    if not has_business and not has_history and word_count >= 4:
-        # Unrelated general knowledge without business context
-        if any(
-            lower.startswith(prefix)
-            for prefix in ("who is ", "where is ", "when did ", "what is the capital", "tell me a joke", "sing ")
-        ):
-            return {
-                "is_business_related": False,
-                "intent": "off_topic",
-                "category": "off_topic",
-                "matched_topics": [],
-                "suggested_actions": [],
-            }
-
     matched_topics = []
     chosen_intent = "general_business_advice"
     chosen_category = "startup_structure"
@@ -223,6 +206,30 @@ def classify_business_intent(message, history=None):
                 chosen_category = category_name
                 suggested_actions = actions
             matched_topics.extend(hits[:3])
+
+    word_count = len(cleaned.split())
+    has_history = bool(history)
+
+    # Strictly reject non-business questions when there is no business signal
+    if not has_business and not matched_topics:
+        # Allow only short conversational follow-up answers in an active business thread
+        # (e.g., "paper bags", "small unit", "5 lakhs", "Andhra Pradesh", "yes")
+        is_question_like = "?" in cleaned or any(
+            lower.startswith(prefix)
+            for prefix in (
+                "who ", "what ", "where ", "when ", "why ", "how ",
+                "explain ", "define ", "tell me ", "write ", "solve ", "calculate ",
+                "give me ", "can you ", "do you ",
+            )
+        )
+        if not has_history or is_question_like or word_count > 6:
+            return {
+                "is_business_related": False,
+                "intent": "off_topic",
+                "category": "off_topic",
+                "matched_topics": [],
+                "suggested_actions": [],
+            }
 
     if not matched_topics and has_history:
         chosen_intent = "follow_up"
