@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Keyboard,
+  AlertCircle,
+  ExternalLink,
+  Globe,
+  Loader2,
   Mic,
-  Pause,
-  Play,
   Plus,
   Send,
   Square,
@@ -16,1082 +17,884 @@ import api from "../services/api";
 import { isTtsSupported, speakText, stopSpeaking as cancelTts } from "../services/tts";
 import "./VoiceAssistant.css";
 
-const SPEECH_THRESHOLD = 0.018; // Sensitive enough to catch softer Telugu word onsets/endings
-const SILENCE_DURATION_MS = 1900; // Slightly more breathing room for natural pauses (incl. Telugu)
-const NO_SPEECH_RESET_MS = 15000; // Reset quiet cycle without uploading noise
-const MAX_RECORDING_MS = 45000; // Hard safety cap per utterance
-const ECHO_GUARD_MS = 450; // Brief delay after TTS ends before reopening mic
-const VAD_POLL_MS = 80;
-
+const MAX_RECORDING_MS = 60000;
 const SUPPORTED_LANG_CODES = new Set(["en", "hi", "te"]);
 
 const LANGUAGE_BADGE_LABELS = {
-  auto: "Auto-detecting language",
-  en: "Detected: English",
-  hi: "Detected: Hindi (हिन्दी)",
-  te: "Detected: Telugu (తెలుగు)",
+  auto: "Auto-detect",
+  en: "English",
+  hi: "Hindi",
+  te: "Telugu",
 };
 
-const UI_COPY = {
-  en: {
-    emptyTitle: "How can I help your business today?",
-    emptyVoice:
-      "Click Start Conversation and speak naturally in English, Hindi, or Telugu. I'll detect when you pause, answer aloud, and listen again automatically.",
-    emptyText:
-      "Type your question about Udyam, GST, FSSAI, or Shops & Establishments registrations.",
-    placeholder: "Ask about Udyam, GST, FSSAI, documents, or eligibility...",
-    transcribing: "Transcribing your speech...",
-    uploading: "Uploading audio...",
-    thinking: "Preparing guidance...",
-    listening: "Listening for speech...",
-    recording: "Capturing speech...",
-    speaking: "AI speaking (mic muted)",
-  },
-  hi: {
-    emptyTitle: "आज मैं आपके व्यापार में कैसे मदद कर सकता हूँ?",
-    emptyVoice:
-      "Start Conversation दबाएं और अपनी भाषा में आराम से बोलें। मैं सुनकर आसान हिंदी में जवाब दूँगा।",
-    emptyText: "Udyam, GST, FSSAI या शॉप लाइसेंस से जुड़ा अपना सवाल लिखें।",
-    placeholder: "Udyam, GST, FSSAI या डॉक्यूमेंट्स के बारे में पूछें...",
-    transcribing: "आपकी आवाज़ समझ रहा हूँ...",
-    uploading: "ऑडियो भेजा जा रहा है...",
-    thinking: "जवाब तैयार कर रहा हूँ...",
-    listening: "आपकी आवाज़ सुन रहा हूँ...",
-    recording: "आप बोल रहे हैं...",
-    speaking: "AI बोल रहा है (माइक बंद)",
-  },
-  te: {
-    emptyTitle: "ఈరోజు మీ వ్యాపారానికి ఎలాంటి సహాయం కావాలి?",
-    emptyVoice:
-      "Start Conversation నొక్కి తెలుగులో సహజంగా మాట్లాడండి. నేను స్పష్టంగా విని, సింపుల్ తెలుగులో సమాధానం చెప్తాను.",
-    emptyText: "Udyam, GST, FSSAI లేదా షాప్ లైసెన్స్ గురించి మీ ప్రశ్న టైప్ చేయండి.",
-    placeholder: "Udyam, GST, FSSAI, డాక్యుమెంట్స్ లేదా అర్హత గురించి అడగండి...",
-    transcribing: "మీ మాటలను స్పష్టంగా రాసుకుంటున్నాను...",
-    uploading: "ఆడియో పంపుతున్నాను...",
-    thinking: "సమాధానం సిద్ధం చేస్తున్నాను...",
-    listening: "మీరు మాట్లాడటానికి వింటున్నాను...",
-    recording: "మీ మాటలు రికార్డ్ అవుతున్నాయి...",
-    speaking: "AI మాట్లాడుతోంది (మైక్ ఆఫ్‌లో ఉంది)",
-  },
+const STATUS_LABELS = {
+  ready: "Ready",
+  recording: "Recording",
+  transcribing: "Transcribing",
+  thinking: "Thinking",
+  speaking: "Speaking",
+  error: "Error",
 };
 
-const FATAL_ERROR_CODES = new Set([
-  "insufficient_quota",
-  "authentication_error",
-  "configuration_error",
-]);
+const STARTER_PROMPTS = [
+  "What registrations do I need to start a food business in India?",
+  "What are the latest MSME schemes and subsidies available in 2026?",
+  "Am I eligible for Udyam and GST registration?",
+];
 
-function getExtensionForMimeType(mimeType = "") {
-  const normalized = mimeType.toLowerCase();
-  if (normalized.includes("ogg")) return "ogg";
-  if (normalized.includes("mp4") || normalized.includes("m4a")) return "mp4";
-  if (normalized.includes("wav")) return "wav";
-  if (normalized.includes("mpeg") || normalized.includes("mp3")) return "mp3";
-  if (normalized.includes("flac")) return "flac";
-  return "webm";
-}
-
-function getBestMimeType() {
-  if (!window.MediaRecorder?.isTypeSupported) return "";
+function getPreferredMimeType() {
+  if (typeof MediaRecorder === "undefined") {
+    return "";
+  }
   const candidates = [
     "audio/webm;codecs=opus",
     "audio/webm",
-    "audio/ogg;codecs=opus",
     "audio/mp4",
+    "audio/ogg;codecs=opus",
   ];
-  return candidates.find((c) => window.MediaRecorder.isTypeSupported(c)) || "";
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "";
 }
 
-function formatTime(isoString) {
+function getExtensionForMimeType(mimeType) {
+  if (!mimeType) return "webm";
+  if (mimeType.includes("mp4")) return "mp4";
+  if (mimeType.includes("ogg")) return "ogg";
+  return "webm";
+}
+
+function formatDuration(seconds) {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatTimestamp(isoString) {
   if (!isoString) return "";
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  try {
+    return new Date(isoString).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
 }
 
-function normalizeStatusClass(statusLabel) {
-  return statusLabel.toLowerCase().replace(/\s+/g, "-");
-}
-
-export default function VoiceAssistant({
-  initialConversationId = null,
-  onConversationChange = null,
-}) {
+export default function VoiceAssistant({ initialConversationId = null, onConversationChange }) {
   const navigate = useNavigate();
-  const [mode, setMode] = useState("voice"); // "voice" | "text"
-  const [detectedLanguage, setDetectedLanguage] = useState("auto");
+
   const [conversationId, setConversationId] = useState(initialConversationId);
-  const [conversationTitle, setConversationTitle] = useState("New Conversation");
   const [messages, setMessages] = useState([]);
+  const [suggestedActions, setSuggestedActions] = useState([]);
+  const [language, setLanguage] = useState("auto");
+  const [detectedLanguage, setDetectedLanguage] = useState("");
+  const [status, setStatus] = useState("ready");
+  const [errorMessage, setErrorMessage] = useState("");
+  const [ttsNotice, setTtsNotice] = useState("");
   const [textInput, setTextInput] = useState("");
-  const [autoSpeakInTextMode, setAutoSpeakInTextMode] = useState(false);
-
-  const [status, setStatus] = useState("Ready");
-  const [sessionActive, setSessionActive] = useState(false);
-  const [isPaused, setIsPaused] = useState(false);
-  const [isBusy, setIsBusy] = useState(false);
+  const [inputSource, setInputSource] = useState("text");
+  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState(null);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [audioLevel, setAudioLevel] = useState(0);
-  const [error, setError] = useState("");
-  const [errorCode, setErrorCode] = useState("");
-  const [voiceWarning, setVoiceWarning] = useState("");
-  const [loadingConversation, setLoadingConversation] = useState(
-    Boolean(initialConversationId)
-  );
 
-  // Refs for race-free voice loop management
-  const mountedRef = useRef(true);
-  const sessionActiveRef = useRef(false);
-  const pausedRef = useRef(false);
-  const speakingRef = useRef(false);
-  const busyRef = useRef(false);
-  const discardOnStopRef = useRef(false);
-  const conversationIdRef = useRef(initialConversationId);
-  const streamRef = useRef(null);
-  const audioCtxRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const audioContextRef = useRef(null);
   const analyserRef = useRef(null);
-  const vadTimerRef = useRef(null);
-  const restartTimerRef = useRef(null);
-  const recorderRef = useRef(null);
-  const chunksRef = useRef([]);
+  const meterTimerRef = useRef(null);
+  const durationTimerRef = useRef(null);
+  const maxRecordTimerRef = useRef(null);
   const messagesEndRef = useRef(null);
-  const beginListeningRef = useRef(null);
+  const textareaRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const languageRef = useRef(language);
 
   useEffect(() => {
-    conversationIdRef.current = conversationId;
-  }, [conversationId]);
+    languageRef.current = language;
+  }, [language]);
+
+  const stopRecordingResources = useCallback(() => {
+    if (meterTimerRef.current) {
+      clearInterval(meterTimerRef.current);
+      meterTimerRef.current = null;
+    }
+    if (durationTimerRef.current) {
+      clearInterval(durationTimerRef.current);
+      durationTimerRef.current = null;
+    }
+    if (maxRecordTimerRef.current) {
+      clearTimeout(maxRecordTimerRef.current);
+      maxRecordTimerRef.current = null;
+    }
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+    analyserRef.current = null;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    setAudioLevel(0);
+    setRecordingSeconds(0);
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      cancelTts();
+      stopRecordingResources();
+    };
+  }, [stopRecordingResources]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isBusy]);
+  }, [messages, isSending]);
 
-  const clearTimers = useCallback(() => {
-    if (vadTimerRef.current) {
-      clearInterval(vadTimerRef.current);
-      vadTimerRef.current = null;
-    }
-    if (restartTimerRef.current) {
-      clearTimeout(restartTimerRef.current);
-      restartTimerRef.current = null;
-    }
-  }, []);
-
-  const stopRecorderOnly = useCallback((discard = true) => {
-    discardOnStopRef.current = discard;
-    if (vadTimerRef.current) {
-      clearInterval(vadTimerRef.current);
-      vadTimerRef.current = null;
-    }
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state === "recording") {
-      try {
-        recorder.stop();
-      } catch {
-        // Ignore already-stopped recorder
-      }
-    }
-    setAudioLevel(0);
-  }, []);
-
-  const releaseMediaResources = useCallback(() => {
-    clearTimers();
-    stopRecorderOnly(true);
-
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
-      analyserRef.current = null;
-    }
-
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-  }, [clearTimers, stopRecorderOnly]);
-
-  const endVoiceSession = useCallback(
-    (nextStatus = "Ready") => {
-      sessionActiveRef.current = false;
-      pausedRef.current = false;
-      speakingRef.current = false;
-      setSessionActive(false);
-      setIsPaused(false);
-      cancelTts();
-      releaseMediaResources();
-      if (mountedRef.current) {
-        setStatus(nextStatus);
-      }
-    },
-    [releaseMediaResources]
-  );
-
-  // Load initial conversation once on mount if provided
   useEffect(() => {
-    if (!initialConversationId) return;
-    if (initialConversationId === conversationIdRef.current && messages.length > 0) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [textInput]);
 
+  useEffect(() => {
     let active = true;
+    if (!initialConversationId) {
+      return () => {
+        active = false;
+      };
+    }
+
     api
       .get(`assistant/conversations/${initialConversationId}/`)
       .then((res) => {
-        if (!active) return;
+        if (!active || !isMountedRef.current) return;
         setConversationId(res.data.id);
-        setConversationTitle(res.data.title || "Conversation");
-        if (SUPPORTED_LANG_CODES.has(res.data.language)) {
-          setDetectedLanguage(res.data.language);
-        }
-        setMessages(
-          (res.data.messages || []).map((m) => ({
-            id: m.id,
-            role: m.role,
-            text: m.content,
-            source: m.source,
-            language: m.language,
-            createdAt: m.created_at,
-          }))
-        );
+        setMessages(res.data.messages || []);
       })
-      .catch((err) => {
-        if (!active) return;
-        setError(
-          err.response?.data?.error || "Unable to load that conversation."
-        );
-      })
-      .finally(() => {
-        if (active) setLoadingConversation(false);
+      .catch(() => {
+        if (!active || !isMountedRef.current) return;
+        setErrorMessage("Could not load the selected conversation.");
       });
 
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialConversationId]);
+
+  const handleStopSpeaking = useCallback(() => {
+    cancelTts();
+    setIsSpeaking(false);
+    setSpeakingMessageId(null);
+    setStatus((prev) => (prev === "speaking" ? "ready" : prev));
   }, []);
 
-  // Cleanup on unmount
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      sessionActiveRef.current = false;
-      pausedRef.current = false;
-      speakingRef.current = false;
-      discardOnStopRef.current = true;
+  const speakAssistantReply = useCallback(
+    (text, replyLanguage, messageId = null) => {
+      if (!text || !isTtsSupported()) return;
+
       cancelTts();
-      clearTimers();
-      if (recorderRef.current?.state === "recording") {
-        try {
-          recorderRef.current.stop();
-        } catch {
-          // Ignore unmount stop errors
-        }
-      }
-      if (audioCtxRef.current) {
-        audioCtxRef.current.close().catch(() => {});
-      }
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-      }
-    };
-  }, [clearTimers]);
+      const targetLang = SUPPORTED_LANG_CODES.has(replyLanguage)
+        ? replyLanguage
+        : languageRef.current;
 
-  const scheduleNextListen = useCallback((delayMs = ECHO_GUARD_MS) => {
-    if (restartTimerRef.current) {
-      clearTimeout(restartTimerRef.current);
-    }
-    restartTimerRef.current = setTimeout(() => {
-      if (
-        mountedRef.current &&
-        sessionActiveRef.current &&
-        !pausedRef.current &&
-        !speakingRef.current &&
-        !busyRef.current
-      ) {
-        beginListeningRef.current?.();
-      }
-    }, delayMs);
-  }, []);
-
-  const speakAndResume = useCallback(
-    (text, lang, shouldAutoResume) => {
-      speakingRef.current = true;
-      setStatus("Speaking");
-
-      speakText(text, lang, {
+      speakText(text, targetLang, {
         onStart: () => {
-          if (mountedRef.current) setStatus("Speaking");
-        },
-        onWarning: (msg) => {
-          if (mountedRef.current) setVoiceWarning(msg);
+          if (!isMountedRef.current) return;
+          setIsSpeaking(true);
+          setSpeakingMessageId(messageId);
+          setStatus("speaking");
         },
         onEnd: () => {
-          speakingRef.current = false;
-          if (!mountedRef.current) return;
-          if (shouldAutoResume && sessionActiveRef.current && !pausedRef.current) {
-            setStatus("Listening");
-            scheduleNextListen(ECHO_GUARD_MS);
-          } else if (pausedRef.current) {
-            setStatus("Paused");
-          } else {
-            setStatus("Ready");
-          }
+          if (!isMountedRef.current) return;
+          setIsSpeaking(false);
+          setSpeakingMessageId(null);
+          setStatus((prev) => (prev === "speaking" ? "ready" : prev));
         },
         onError: () => {
-          speakingRef.current = false;
-          if (!mountedRef.current) return;
-          if (shouldAutoResume && sessionActiveRef.current && !pausedRef.current) {
-            setStatus("Listening");
-            scheduleNextListen(ECHO_GUARD_MS);
-          } else {
-            setStatus("Ready");
-          }
+          if (!isMountedRef.current) return;
+          setIsSpeaking(false);
+          setSpeakingMessageId(null);
+          setStatus((prev) => (prev === "speaking" ? "ready" : prev));
+        },
+        onWarning: (warningText) => {
+          if (!isMountedRef.current) return;
+          setTtsNotice(warningText || "");
         },
       });
     },
-    [scheduleNextListen]
+    []
   );
 
-  const sendMessageToAI = useCallback(
-    async (text, source, hintedLanguage = null) => {
-      const cleaned = String(text || "").trim();
-      if (!cleaned) return false;
-
-      const optimisticLang = SUPPORTED_LANG_CODES.has(hintedLanguage)
-        ? hintedLanguage
-        : detectedLanguage;
-      const optimisticId = `tmp-user-${Date.now()}`;
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: optimisticId,
-          role: "user",
-          text: cleaned,
-          source,
-          language: optimisticLang === "auto" ? "en" : optimisticLang,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-
-      if (mountedRef.current) {
-        setStatus("Thinking");
-      }
-
-      const payload = {
-        message: cleaned,
-        language: "auto",
-        source,
-      };
-      if (SUPPORTED_LANG_CODES.has(hintedLanguage)) {
-        payload.detected_language = hintedLanguage;
-      }
-      if (conversationIdRef.current) {
-        payload.conversation_id = conversationIdRef.current;
-      }
-
-      try {
-        const chatResponse = await api.post("assistant/chat/", payload);
-        if (!mountedRef.current) return false;
-
-        const data = chatResponse.data;
-        const replyLang = SUPPORTED_LANG_CODES.has(data.language)
-          ? data.language
-          : SUPPORTED_LANG_CODES.has(hintedLanguage)
-          ? hintedLanguage
-          : "en";
-
-        setDetectedLanguage(replyLang);
-        setConversationId(data.conversation_id);
-        setConversationTitle(data.conversation_title || "Conversation");
-        onConversationChange?.(data.conversation_id);
-
-        if (data.safety_warning) {
-          setVoiceWarning(data.safety_warning);
-        }
-
-        setMessages((prev) => [
-          ...prev.map((m) =>
-            m.id === optimisticId && data.user_message
-              ? {
-                  id: data.user_message.id,
-                  role: "user",
-                  text: data.user_message.content,
-                  source: data.user_message.source,
-                  language: data.user_message.language || replyLang,
-                  createdAt: data.user_message.created_at,
-                }
-              : m
-          ),
-          {
-            id: data.assistant_message?.id || `tmp-asst-${Date.now()}`,
-            role: "assistant",
-            text: data.answer,
-            source,
-            language: replyLang,
-            suggestedActions: data.advisor_meta?.suggested_actions || [],
-            createdAt:
-              data.assistant_message?.created_at || new Date().toISOString(),
-          },
-        ]);
-
-        const shouldSpeak = source === "voice" || autoSpeakInTextMode;
-        if (shouldSpeak && isTtsSupported()) {
-          speakAndResume(data.answer, replyLang, source === "voice");
-        } else if (source === "voice" && sessionActiveRef.current && !pausedRef.current) {
-          scheduleNextListen(ECHO_GUARD_MS);
-        } else {
-          setStatus(pausedRef.current ? "Paused" : "Ready");
-        }
-
-        return true;
-      } catch (err) {
-        // Remove optimistic user message since backend did not persist it
-        setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
-        throw err;
-      }
-    },
-    [
-      autoSpeakInTextMode,
-      detectedLanguage,
-      onConversationChange,
-      scheduleNextListen,
-      speakAndResume,
-    ]
-  );
-
-  const handleApiError = useCallback(
-    (err, fallbackMsg) => {
-      if (!mountedRef.current) return;
-      const msg = err.response?.data?.error || err.message || fallbackMsg;
-      const code = err.response?.data?.code || "";
-      const httpStatus = err.response?.status;
-
-      setError(msg);
-      setErrorCode(code);
-
-      const isFatal =
-        FATAL_ERROR_CODES.has(code) ||
-        httpStatus === 401 ||
-        httpStatus === 403 ||
-        httpStatus === 429 ||
-        httpStatus === 503;
-
-      if (isFatal) {
-        endVoiceSession("Error");
-      } else {
-        setStatus("Error");
-      }
-    },
-    [endVoiceSession]
-  );
-
-  const processRecording = useCallback(
-    async (audioBlob, mimeType) => {
-      if (!mountedRef.current || !sessionActiveRef.current || pausedRef.current) {
-        return;
-      }
-
-      if (!audioBlob || audioBlob.size < 256) {
-        scheduleNextListen(250);
-        return;
-      }
-
-      busyRef.current = true;
-      setIsBusy(true);
-      setError("");
-      setErrorCode("");
-      setStatus("Processing audio");
-
-      try {
-        const extension = getExtensionForMimeType(mimeType);
-        const audioFile = new File([audioBlob], `recording.${extension}`, {
-          type: mimeType || `audio/${extension}`,
-        });
-
-        const formData = new FormData();
-        formData.append("audio", audioFile);
-        formData.append("language", "auto");
-
-        setStatus("Transcribing");
-        const transcriptionResponse = await api.post(
-          "assistant/transcribe/",
-          formData
-        );
-
-        if (!mountedRef.current) return;
-
-        const transcript = transcriptionResponse.data.text?.trim();
-        const transcribedLang = SUPPORTED_LANG_CODES.has(
-          transcriptionResponse.data.language
-        )
-          ? transcriptionResponse.data.language
-          : null;
-        if (transcribedLang) {
-          setDetectedLanguage(transcribedLang);
-        }
-        if (!transcript) {
-          // Quiet / unintelligible clip — resume listening cleanly without error
-          busyRef.current = false;
-          setIsBusy(false);
-          if (sessionActiveRef.current && !pausedRef.current) {
-            setStatus("Listening");
-            scheduleNextListen(300);
-          } else {
-            setStatus("Ready");
-          }
-          return;
-        }
-
-        await sendMessageToAI(transcript, "voice", transcribedLang);
-      } catch (err) {
-        console.error("Voice assistant error:", err);
-        handleApiError(err, "Unable to process your voice. Please try again.");
-      } finally {
-        busyRef.current = false;
-        if (mountedRef.current) {
-          setIsBusy(false);
-        }
-      }
-    },
-    [handleApiError, scheduleNextListen, sendMessageToAI]
-  );
-
-  const ensureAudioStream = useCallback(async () => {
-    if (
-      streamRef.current &&
-      streamRef.current.getTracks().some((t) => t.readyState === "live")
-    ) {
-      return streamRef.current;
-    }
-
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      throw new Error(
-        "Your browser does not support audio recording. Please use Chrome, Edge, or Firefox."
-      );
-    }
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-    streamRef.current = stream;
-
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (AudioCtx) {
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.25;
-      source.connect(analyser);
-      audioCtxRef.current = ctx;
-      analyserRef.current = analyser;
-    }
-
-    return stream;
-  }, []);
-
-  const beginListeningCycle = useCallback(async () => {
-    if (
-      !mountedRef.current ||
-      !sessionActiveRef.current ||
-      pausedRef.current ||
-      speakingRef.current ||
-      busyRef.current
-    ) {
+  const transcribeRecordedBlob = useCallback(async (blob, mimeType) => {
+    if (!blob || blob.size < 400) {
+      setErrorMessage("Recording was too short or empty. Please try speaking again.");
+      setStatus("ready");
       return;
     }
 
+    setIsTranscribing(true);
+    setStatus("transcribing");
+    setErrorMessage("");
+
     try {
-      const stream = await ensureAudioStream();
-      if (
-        !mountedRef.current ||
-        !sessionActiveRef.current ||
-        pausedRef.current ||
-        speakingRef.current
-      ) {
+      const formData = new FormData();
+      const ext = getExtensionForMimeType(mimeType);
+      formData.append("audio", blob, `recording.${ext}`);
+      formData.append("language", languageRef.current || "auto");
+
+      const response = await api.post("assistant/transcribe/", formData);
+      if (!isMountedRef.current) return;
+
+      const recognizedText = (response.data?.text || "").trim();
+      const respLang = response.data?.language;
+      if (SUPPORTED_LANG_CODES.has(respLang)) {
+        setDetectedLanguage(respLang);
+      }
+
+      if (!recognizedText) {
+        setErrorMessage("No speech was detected in the recording. Please try again.");
+        setStatus("ready");
         return;
       }
 
-      if (audioCtxRef.current?.state === "suspended") {
-        await audioCtxRef.current.resume().catch(() => {});
+      setTextInput((prev) => {
+        const existing = prev.trim();
+        return existing ? `${existing} ${recognizedText}` : recognizedText;
+      });
+      setInputSource("voice");
+      setStatus("ready");
+
+      setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 50);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const detail =
+        err.response?.data?.detail ||
+        "Could not transcribe audio right now. Please type your message or try again.";
+      setErrorMessage(detail);
+      setStatus("error");
+    } finally {
+      if (isMountedRef.current) {
+        setIsTranscribing(false);
+      }
+    }
+  }, []);
+
+  const stopVoiceRecording = useCallback(() => {
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {
+        stopRecordingResources();
+      }
+    } else {
+      stopRecordingResources();
+    }
+    setIsRecording(false);
+  }, [stopRecordingResources]);
+
+  const startVoiceRecording = useCallback(async () => {
+    if (isRecording || isTranscribing || isSending) return;
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setErrorMessage("Audio recording is not supported in this browser.");
+      setStatus("error");
+      return;
+    }
+
+    handleStopSpeaking();
+    setErrorMessage("");
+    setTtsNotice("");
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      if (!isMountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
       }
 
-      chunksRef.current = [];
-      discardOnStopRef.current = false;
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
 
-      const mimeType = getBestMimeType();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        const audioCtx = new AudioCtx();
+        const sourceNode = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        sourceNode.connect(analyser);
+        audioContextRef.current = audioCtx;
+        analyserRef.current = analyser;
+
+        const dataArray = new Uint8Array(analyser.fftSize);
+        meterTimerRef.current = setInterval(() => {
+          if (!analyserRef.current || !isMountedRef.current) return;
+          analyserRef.current.getByteTimeDomainData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i += 1) {
+            const sample = (dataArray[i] - 128) / 128;
+            sum += sample * sample;
+          }
+          const rms = Math.sqrt(sum / dataArray.length);
+          setAudioLevel(Math.min(100, Math.round(rms * 420)));
+        }, 90);
+      }
+
+      const mimeType = getPreferredMimeType();
       const recorder = mimeType
         ? new MediaRecorder(stream, { mimeType })
         : new MediaRecorder(stream);
-
-      recorderRef.current = recorder;
+      const effectiveMimeType = recorder.mimeType || mimeType || "audio/webm";
 
       recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
-          chunksRef.current.push(event.data);
+          audioChunksRef.current.push(event.data);
         }
       };
 
       recorder.onstop = () => {
-        const wasDiscarded = discardOnStopRef.current;
-        const finalMimeType = recorder.mimeType || mimeType || "audio/webm";
-        const blob = new Blob(chunksRef.current, { type: finalMimeType });
-        chunksRef.current = [];
-        setAudioLevel(0);
-
-        if (wasDiscarded || !mountedRef.current || !sessionActiveRef.current || pausedRef.current) {
-          return;
+        const blob = new Blob(audioChunksRef.current, { type: effectiveMimeType });
+        audioChunksRef.current = [];
+        stopRecordingResources();
+        if (isMountedRef.current) {
+          setIsRecording(false);
+          transcribeRecordedBlob(blob, effectiveMimeType);
         }
-
-        processRecording(blob, finalMimeType);
       };
 
+      recorder.onerror = () => {
+        stopRecordingResources();
+        if (isMountedRef.current) {
+          setIsRecording(false);
+          setErrorMessage("Microphone recording failed. Please try again.");
+          setStatus("error");
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
       recorder.start(250);
-      setStatus("Listening");
+      setIsRecording(true);
+      setRecordingSeconds(0);
+      setStatus("recording");
 
-      const startedAt = Date.now();
-      let hasSpeech = false;
-      let lastSpeechAt = startedAt;
-      const analyser = analyserRef.current;
-      const dataArray = analyser ? new Uint8Array(analyser.fftSize) : null;
+      durationTimerRef.current = setInterval(() => {
+        if (!isMountedRef.current) return;
+        setRecordingSeconds((prev) => prev + 1);
+      }, 1000);
 
-      if (vadTimerRef.current) clearInterval(vadTimerRef.current);
-
-      vadTimerRef.current = setInterval(() => {
-        if (
-          !mountedRef.current ||
-          !sessionActiveRef.current ||
-          pausedRef.current ||
-          recorder.state !== "recording"
-        ) {
-          clearInterval(vadTimerRef.current);
-          vadTimerRef.current = null;
-          return;
-        }
-
-        const now = Date.now();
-        let rms = 0;
-
-        if (analyser && dataArray) {
-          analyser.getByteTimeDomainData(dataArray);
-          let sumSquares = 0;
-          for (let i = 0; i < dataArray.length; i += 1) {
-            const sample = (dataArray[i] - 128) / 128;
-            sumSquares += sample * sample;
-          }
-          rms = Math.sqrt(sumSquares / dataArray.length);
-          setAudioLevel(Math.min(100, Math.round(rms * 420)));
-        }
-
-        if (rms >= SPEECH_THRESHOLD) {
-          if (!hasSpeech) {
-            hasSpeech = true;
-            setStatus("Recording");
-          }
-          lastSpeechAt = now;
-        }
-
-        if (hasSpeech && now - lastSpeechAt >= SILENCE_DURATION_MS) {
-          stopRecorderOnly(false);
-        } else if (hasSpeech && now - startedAt >= MAX_RECORDING_MS) {
-          stopRecorderOnly(false);
-        } else if (!hasSpeech && now - startedAt >= NO_SPEECH_RESET_MS) {
-          // Discard quiet segment and restart listening cleanly
-          stopRecorderOnly(true);
-          scheduleNextListen(200);
-        }
-      }, VAD_POLL_MS);
+      maxRecordTimerRef.current = setTimeout(() => {
+        stopVoiceRecording();
+      }, MAX_RECORDING_MS);
     } catch (err) {
-      console.error("Microphone error:", err);
-      setError(
-        err.name === "NotAllowedError"
-          ? "Microphone permission was denied. Allow access in your browser settings and try again."
-          : err.message || "Could not access your microphone."
-      );
-      setErrorCode("mic_error");
-      endVoiceSession("Error");
+      stopRecordingResources();
+      if (!isMountedRef.current) return;
+      if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
+        setErrorMessage(
+          "Microphone permission was denied. Please allow microphone access in your browser settings."
+        );
+      } else if (err?.name === "NotFoundError") {
+        setErrorMessage("No microphone was found on this device.");
+      } else {
+        setErrorMessage("Unable to access microphone. Please check your device settings.");
+      }
+      setStatus("error");
     }
-  }, [endVoiceSession, ensureAudioStream, processRecording, scheduleNextListen, stopRecorderOnly]);
+  }, [
+    handleStopSpeaking,
+    isRecording,
+    isSending,
+    isTranscribing,
+    stopRecordingResources,
+    stopVoiceRecording,
+    transcribeRecordedBlob,
+  ]);
 
-  useEffect(() => {
-    beginListeningRef.current = beginListeningCycle;
-  }, [beginListeningCycle]);
+  const sendMessageText = useCallback(
+    async (rawText, overrideSource = null) => {
+      const trimmed = (rawText || "").trim();
+      if (!trimmed || isSending || isTranscribing || isRecording) return;
 
-  const startConversation = async () => {
-    setError("");
-    setErrorCode("");
-    setMode("voice");
-    cancelTts();
-    speakingRef.current = false;
-    pausedRef.current = false;
-    sessionActiveRef.current = true;
-    setIsPaused(false);
-    setSessionActive(true);
-    await beginListeningCycle();
+      handleStopSpeaking();
+      setErrorMessage("");
+      setTtsNotice("");
+
+      const messageSource = overrideSource || inputSource || "text";
+      const tempId = `temp-${Date.now()}`;
+      const optimisticUserMsg = {
+        id: tempId,
+        role: "user",
+        content: trimmed,
+        source: messageSource,
+        language,
+        sources: [],
+        web_search_used: false,
+        created_at: new Date().toISOString(),
+      };
+
+      setMessages((prev) => [...prev, optimisticUserMsg]);
+      setTextInput("");
+      setInputSource("text");
+      setIsSending(true);
+      setStatus("thinking");
+
+      try {
+        const response = await api.post("assistant/chat/", {
+          message: trimmed,
+          language,
+          source: messageSource,
+          conversation_id: conversationId,
+        });
+
+        if (!isMountedRef.current) return;
+
+        const data = response.data || {};
+        const nextConversationId = data.conversation_id;
+        if (nextConversationId && nextConversationId !== conversationId) {
+          setConversationId(nextConversationId);
+          onConversationChange?.(nextConversationId);
+        }
+
+        const respLang = data.language;
+        if (SUPPORTED_LANG_CODES.has(respLang)) {
+          setDetectedLanguage(respLang);
+        }
+
+        const savedUserMsg = data.user_message || optimisticUserMsg;
+        const savedAssistantMsg = data.assistant_message || {
+          id: `assistant-${Date.now()}`,
+          role: "assistant",
+          content: data.answer || data.message || "",
+          source: messageSource,
+          language: respLang || language,
+          sources: data.sources || [],
+          web_search_used: Boolean(data.web_search_used),
+          created_at: new Date().toISOString(),
+        };
+
+        setMessages((prev) => [
+          ...prev.filter((m) => m.id !== tempId),
+          savedUserMsg,
+          savedAssistantMsg,
+        ]);
+
+        const actions = data.advisor_meta?.suggested_actions || [];
+        setSuggestedActions(Array.isArray(actions) ? actions : []);
+
+        if (autoSpeak && isTtsSupported() && savedAssistantMsg.content) {
+          speakAssistantReply(
+            savedAssistantMsg.content,
+            savedAssistantMsg.language || respLang,
+            savedAssistantMsg.id
+          );
+        } else {
+          setStatus("ready");
+        }
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setMessages((prev) => prev.filter((m) => m.id !== tempId));
+        setTextInput(trimmed);
+        const detail =
+          err.response?.data?.detail ||
+          "Could not get a response right now. Please try again.";
+        setErrorMessage(detail);
+        setStatus("error");
+      } finally {
+        if (isMountedRef.current) {
+          setIsSending(false);
+        }
+      }
+    },
+    [
+      autoSpeak,
+      conversationId,
+      handleStopSpeaking,
+      inputSource,
+      isRecording,
+      isSending,
+      isTranscribing,
+      language,
+      onConversationChange,
+      speakAssistantReply,
+    ]
+  );
+
+  const handleFormSubmit = (event) => {
+    event.preventDefault();
+    sendMessageText(textInput);
   };
 
-  const stopConversation = () => {
-    endVoiceSession("Ready");
-  };
-
-  const togglePause = () => {
-    if (!sessionActiveRef.current) return;
-
-    if (!pausedRef.current) {
-      pausedRef.current = true;
-      setIsPaused(true);
-      clearTimers();
-      stopRecorderOnly(true);
-      cancelTts();
-      speakingRef.current = false;
-      setStatus("Paused");
-    } else {
-      pausedRef.current = false;
-      setIsPaused(false);
-      setStatus("Listening");
-      beginListeningCycle();
+  const handleTextareaKeyDown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      sendMessageText(textInput);
     }
-  };
-
-  const handleStopSpeaking = () => {
-    cancelTts();
-    speakingRef.current = false;
-    if (sessionActiveRef.current && !pausedRef.current) {
-      setStatus("Listening");
-      scheduleNextListen(300);
-    } else if (pausedRef.current) {
-      setStatus("Paused");
-    } else {
-      setStatus("Ready");
-    }
-  };
-
-  const handleModeSwitch = (targetMode) => {
-    if (targetMode === mode) return;
-    if (targetMode === "text" && sessionActiveRef.current) {
-      endVoiceSession("Ready");
-    }
-    setMode(targetMode);
-    setError("");
-    setErrorCode("");
   };
 
   const handleNewConversation = () => {
-    endVoiceSession("Ready");
+    handleStopSpeaking();
+    if (isRecording) {
+      stopVoiceRecording();
+    }
     setConversationId(null);
-    setConversationTitle("New Conversation");
-    setDetectedLanguage("auto");
     setMessages([]);
+    setSuggestedActions([]);
+    setDetectedLanguage("");
+    setErrorMessage("");
+    setTtsNotice("");
     setTextInput("");
-    setError("");
-    setErrorCode("");
-    setVoiceWarning("");
+    setInputSource("text");
+    setStatus("ready");
     onConversationChange?.(null);
   };
 
-  const handleTextSubmit = async (e) => {
-    e.preventDefault();
-    const trimmed = textInput.trim();
-    if (!trimmed || busyRef.current) return;
-
-    setTextInput("");
-    setError("");
-    setErrorCode("");
-    busyRef.current = true;
-    setIsBusy(true);
-
-    try {
-      await sendMessageToAI(trimmed, "text");
-    } catch (err) {
-      console.error("Text chat error:", err);
-      setTextInput(trimmed);
-      handleApiError(err, "Unable to get a response. Please try again.");
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) {
-        setIsBusy(false);
-      }
+  const handleToggleMic = () => {
+    if (isRecording) {
+      stopVoiceRecording();
+    } else {
+      startVoiceRecording();
     }
   };
 
-  const handleReplayMessage = (text, msgLang) => {
-    const fallbackLang = SUPPORTED_LANG_CODES.has(detectedLanguage)
-      ? detectedLanguage
-      : "en";
-    speakText(text, msgLang || fallbackLang, {
-      onStart: () => {
-        speakingRef.current = true;
-        if (mountedRef.current) setStatus("Speaking");
-      },
-      onWarning: (w) => {
-        if (mountedRef.current) setVoiceWarning(w);
-      },
-      onEnd: () => {
-        speakingRef.current = false;
-        if (mountedRef.current) {
-          setStatus(
-            pausedRef.current
-              ? "Paused"
-              : sessionActiveRef.current
-              ? "Listening"
-              : "Ready"
-          );
-        }
-      },
-    });
-  };
-
-  const statusClass = normalizeStatusClass(status);
-  const copy = UI_COPY[detectedLanguage] || UI_COPY.en;
+  const activeLangCode = SUPPORTED_LANG_CODES.has(detectedLanguage)
+    ? detectedLanguage
+    : language;
 
   return (
-    <div className="voice-assistant">
+    <section className="voice-assistant" aria-label="Vyapaar Sahayak AI Business Advisor">
       <div className="voice-header">
         <div>
-          <h2>Vyapaar Sahayak AI</h2>
-          <p className="voice-subtitle">
-            {conversationId ? conversationTitle : "Hands-free voice & text guidance for your MSME"}
-          </p>
+          <span className="voice-kicker">AI Business Advisor</span>
+          <h2>Vyapaar Sahayak</h2>
         </div>
 
-        <div className="voice-header-actions">
-          <span className={`voice-status status-${statusClass}`}>
-            <span className="status-dot" />
-            {status}
+        <div className="voice-header-badges">
+          <span className={`voice-status status-${status}`}>
+            <span className="voice-status-dot" />
+            {STATUS_LABELS[status] || "Ready"}
+          </span>
+          <span className="voice-lang-pill">
+            {LANGUAGE_BADGE_LABELS[activeLangCode] || "Auto-detect"}
           </span>
         </div>
       </div>
 
       <div className="voice-toolbar">
-        <div className="voice-mode-toggle" role="tablist" aria-label="Interaction mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "voice"}
-            className={mode === "voice" ? "active" : ""}
-            onClick={() => handleModeSwitch("voice")}
-          >
-            <Mic size={15} /> Voice Mode
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "text"}
-            className={mode === "text" ? "active" : ""}
-            onClick={() => handleModeSwitch("text")}
-          >
-            <Keyboard size={15} /> Text Mode
-          </button>
-        </div>
+        <div className="voice-toolbar-left">
+          <label className="voice-language-picker">
+            <span>Language</span>
+            <select
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              disabled={isRecording || isTranscribing}
+            >
+              <option value="auto">Auto (EN / HI / TE)</option>
+              <option value="en">English</option>
+              <option value="hi">Hindi (हिन्दी)</option>
+              <option value="te">Telugu (తెలుగు)</option>
+            </select>
+          </label>
 
-        <div className="voice-detected-lang" aria-live="polite">
-          <span className="voice-detected-dot" />
-          {LANGUAGE_BADGE_LABELS[detectedLanguage] || LANGUAGE_BADGE_LABELS.auto}
+          {isTtsSupported() && (
+            <button
+              type="button"
+              className={`voice-toggle-btn ${autoSpeak ? "active" : ""}`}
+              onClick={() => {
+                if (autoSpeak && isSpeaking) {
+                  handleStopSpeaking();
+                }
+                setAutoSpeak((prev) => !prev);
+              }}
+              title={autoSpeak ? "Disable automatic voice replies" : "Enable automatic voice replies"}
+            >
+              {autoSpeak ? <Volume2 size={15} /> : <VolumeX size={15} />}
+              <span>{autoSpeak ? "Voice Replies On" : "Voice Replies Off"}</span>
+            </button>
+          )}
+
+          {isSpeaking && (
+            <button
+              type="button"
+              className="voice-stop-speak-btn"
+              onClick={handleStopSpeaking}
+            >
+              <Square size={14} />
+              <span>Stop Speaking</span>
+            </button>
+          )}
         </div>
 
         <button
           type="button"
-          className="voice-new-chat"
+          className="voice-new-chat-btn"
           onClick={handleNewConversation}
-          title="Start a new conversation"
+          disabled={isSending || isTranscribing}
         >
-          <Plus size={15} /> New Chat
+          <Plus size={15} />
+          <span>New Chat</span>
         </button>
       </div>
 
+      {errorMessage && (
+        <div className="voice-banner error" role="alert">
+          <AlertCircle size={16} />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {ttsNotice && (
+        <div className="voice-banner info">
+          <Volume2 size={16} />
+          <span>{ttsNotice}</span>
+        </div>
+      )}
+
       <div className="voice-chat-messages">
-        {loadingConversation ? (
+        {messages.length === 0 && !isSending ? (
           <div className="voice-empty">
-            <p>Loading conversation...</p>
-          </div>
-        ) : messages.length === 0 ? (
-          <div className="voice-empty">
-            <div className="voice-mic-circle" aria-hidden="true">
-              <Mic size={30} />
+            <div className="voice-mic-circle">
+              <Mic size={26} />
             </div>
-            <h3>{copy.emptyTitle}</h3>
-            <p>{mode === "voice" ? copy.emptyVoice : copy.emptyText}</p>
+            <h3>Ask your business or government registration question</h3>
+            <p>
+              Type below or tap the microphone to speak in English, Hindi, or Telugu. Your
+              speech will appear in the input box so you can review or edit before sending.
+            </p>
+            <div className="voice-starter-list">
+              {STARTER_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="voice-starter-chip"
+                  onClick={() => sendMessageText(prompt, "text")}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
-          messages.map((message, index) => (
-            <div
-              key={message.id || index}
-              className={`voice-message ${message.role}`}
-            >
-              <div className="voice-message-meta">
-                <strong>
-                  {message.role === "user" ? "You" : "Vyapaar Sahayak"}
-                </strong>
-                <span>
-                  {message.source === "voice" ? "Voice" : "Text"}
-                  {message.createdAt ? ` · ${formatTime(message.createdAt)}` : ""}
-                </span>
-              </div>
-              <p>{message.text}</p>
-              {message.role === "assistant" && (
-                <div className="voice-message-actions">
-                  <button
-                    type="button"
-                    className="voice-replay-button"
-                    onClick={() => handleReplayMessage(message.text, message.language)}
-                  >
-                    <Volume2 size={14} /> Listen
-                  </button>
-                  {message.suggestedActions?.map((act) => (
-                    <button
-                      key={act.path}
-                      type="button"
-                      className="voice-action-chip"
-                      onClick={() => navigate(act.path)}
-                    >
-                      {act.label}
-                    </button>
-                  ))}
+          messages.map((msg) => {
+            const isAssistant = msg.role === "assistant";
+            const isThisSpeaking = isSpeaking && speakingMessageId === msg.id;
+            const sources = Array.isArray(msg.sources) ? msg.sources : [];
+
+            return (
+              <div key={msg.id} className={`voice-message ${msg.role}`}>
+                <div className="voice-message-meta">
+                  <strong>{isAssistant ? "Vyapaar Sahayak" : "You"}</strong>
+                  <span className="voice-message-meta-right">
+                    {msg.source === "voice" && (
+                      <span className="voice-source-tag">Voice</span>
+                    )}
+                    {isAssistant && msg.web_search_used && (
+                      <span className="voice-web-tag">
+                        <Globe size={11} /> Live Web Search
+                      </span>
+                    )}
+                    {msg.created_at && <span>{formatTimestamp(msg.created_at)}</span>}
+                  </span>
                 </div>
-              )}
-            </div>
-          ))
+
+                <p>{msg.content}</p>
+
+                {isAssistant && sources.length > 0 && (
+                  <div className="voice-sources-section">
+                    <div className="voice-sources-header">
+                      <Globe size={13} />
+                      <span>Sources</span>
+                    </div>
+                    <div className="voice-sources-list">
+                      {sources.map((src, idx) => (
+                        <a
+                          key={`${src.url}-${idx}`}
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="voice-source-card"
+                        >
+                          <div className="voice-source-card-top">
+                            <span className="voice-source-title">
+                              {src.title || src.domain || src.url}
+                            </span>
+                            <ExternalLink size={12} className="voice-source-ext" />
+                          </div>
+                          <div className="voice-source-meta">
+                            {src.is_official && (
+                              <span className="voice-source-badge official">
+                                Official Gov Source
+                              </span>
+                            )}
+                            {src.domain && (
+                              <span className="voice-source-domain">{src.domain}</span>
+                            )}
+                            {src.published_date && (
+                              <span className="voice-source-date">{src.published_date}</span>
+                            )}
+                          </div>
+                          {src.snippet && (
+                            <p className="voice-source-snippet">{src.snippet}</p>
+                          )}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {isAssistant && isTtsSupported() && (
+                  <div className="voice-message-actions">
+                    <button
+                      type="button"
+                      className="voice-replay-button"
+                      onClick={() =>
+                        isThisSpeaking
+                          ? handleStopSpeaking()
+                          : speakAssistantReply(msg.content, msg.language, msg.id)
+                      }
+                    >
+                      {isThisSpeaking ? <Square size={12} /> : <Volume2 size={13} />}
+                      <span>{isThisSpeaking ? "Stop" : "Listen"}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
 
-        {isBusy && (
-          <div className="voice-processing">
-            {status === "Transcribing"
-              ? copy.transcribing
-              : status === "Processing audio"
-              ? copy.uploading
-              : copy.thinking}
+        {isSending && (
+          <div className="voice-message assistant voice-loading-bubble">
+            <div className="voice-message-meta">
+              <strong>Vyapaar Sahayak</strong>
+              <span className="voice-message-meta-right">
+                <Globe size={11} /> Checking knowledge &amp; live sources
+              </span>
+            </div>
+            <div className="voice-thinking-row">
+              <Loader2 size={16} className="spin" />
+              <span>Preparing personalized business guidance...</span>
+            </div>
           </div>
         )}
 
         <div ref={messagesEndRef} />
       </div>
 
-      {mode === "voice" && sessionActive && (
-        <div className="voice-meter-row" aria-live="polite">
-          <span className="voice-meter-label">
-            {isPaused
-              ? "Paused"
-              : status === "Speaking"
-              ? copy.speaking
-              : status === "Recording"
-              ? copy.recording
-              : status === "Listening"
-              ? copy.listening
-              : status}
-          </span>
-          <div className="voice-meter-track">
-            <div
-              className={`voice-meter-fill ${status === "Recording" ? "recording" : ""}`}
-              style={{ width: `${status === "Speaking" || isPaused ? 0 : audioLevel}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      {voiceWarning && <div className="voice-warning">{voiceWarning}</div>}
-
-      {error && (
-        <div className="voice-error">
-          <div>{error}</div>
-          {errorCode && (
-            <small className="voice-error-code">Error code: {errorCode}</small>
-          )}
-        </div>
-      )}
-
-      {mode === "voice" ? (
-        <div className="voice-controls">
-          {!sessionActive ? (
+      {suggestedActions.length > 0 && (
+        <div className="voice-suggested-actions">
+          {suggestedActions.map((action, idx) => (
             <button
+              key={`${action.label}-${idx}`}
               type="button"
-              className="voice-start-button"
-              onClick={startConversation}
-              disabled={isBusy}
+              className="voice-action-chip"
+              onClick={() => {
+                if (action.route) {
+                  navigate(action.route);
+                } else if (action.prompt) {
+                  sendMessageText(action.prompt, "text");
+                }
+              }}
             >
-              <Mic size={16} /> Start Conversation
+              {action.label}
             </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="voice-stop-button"
-                onClick={stopConversation}
-              >
-                <Square size={15} /> Stop Conversation
-              </button>
-
-              <button
-                type="button"
-                className="voice-secondary-button"
-                onClick={togglePause}
-              >
-                {isPaused ? (
-                  <>
-                    <Play size={15} /> Resume Listening
-                  </>
-                ) : (
-                  <>
-                    <Pause size={15} /> Pause Listening
-                  </>
-                )}
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            className="voice-secondary-button"
-            onClick={handleStopSpeaking}
-          >
-            <VolumeX size={15} /> Stop Speaking
-          </button>
+          ))}
         </div>
-      ) : (
-        <form className="voice-text-form" onSubmit={handleTextSubmit}>
-          <textarea
-            rows={2}
-            value={textInput}
-            onChange={(e) => setTextInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleTextSubmit(e);
-              }
-            }}
-            placeholder={copy.placeholder}
-            disabled={isBusy}
-            maxLength={4000}
-          />
-          <div className="voice-text-actions">
-            <label className="voice-autospeak-toggle">
-              <input
-                type="checkbox"
-                checked={autoSpeakInTextMode}
-                onChange={(e) => setAutoSpeakInTextMode(e.target.checked)}
-              />
-              Read replies aloud
-            </label>
-            <div className="voice-text-buttons">
-              <button
-                type="button"
-                className="voice-secondary-button"
-                onClick={handleStopSpeaking}
-              >
-                <VolumeX size={15} /> Stop Speaking
-              </button>
-              <button
-                type="submit"
-                className="voice-start-button"
-                disabled={isBusy || !textInput.trim()}
-              >
-                <Send size={15} /> Send
-              </button>
-            </div>
-          </div>
-        </form>
       )}
-    </div>
+
+      {(isRecording || isTranscribing) && (
+        <div className="voice-recording-bar" role="status" aria-live="polite">
+          <div className="voice-recording-info">
+            <span className={`voice-rec-dot ${isRecording ? "pulse" : ""}`} />
+            {isRecording ? (
+              <span>
+                Recording ({formatDuration(recordingSeconds)}) — tap Stop when finished to
+                review text before sending
+              </span>
+            ) : (
+              <span>Transcribing your speech into the text box...</span>
+            )}
+          </div>
+          {isRecording && (
+            <div className="voice-meter-track" aria-hidden="true">
+              <div
+                className="voice-meter-fill"
+                style={{ width: `${Math.max(8, audioLevel)}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      <form className="unified-input-bar" onSubmit={handleFormSubmit}>
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          className="unified-textarea"
+          value={textInput}
+          onChange={(e) => {
+            setTextInput(e.target.value);
+            if (!e.target.value.trim()) {
+              setInputSource("text");
+            }
+          }}
+          onKeyDown={handleTextareaKeyDown}
+          placeholder="Type your business question, or tap the mic to speak... (Enter to send, Shift+Enter for new line)"
+          disabled={isSending || isTranscribing}
+          aria-label="Business question input"
+        />
+
+        <button
+          type="button"
+          className={`unified-mic-btn ${isRecording ? "recording" : ""}`}
+          onClick={handleToggleMic}
+          disabled={isSending || isTranscribing}
+          title={
+            isRecording
+              ? "Stop recording and transcribe"
+              : "Record voice into text box"
+          }
+          aria-label={isRecording ? "Stop recording" : "Start voice recording"}
+        >
+          {isTranscribing ? (
+            <Loader2 size={18} className="spin" />
+          ) : isRecording ? (
+            <>
+              <Square size={15} />
+              <span className="unified-mic-timer">{formatDuration(recordingSeconds)}</span>
+            </>
+          ) : (
+            <Mic size={18} />
+          )}
+        </button>
+
+        <button
+          type="submit"
+          className="unified-send-btn"
+          disabled={!textInput.trim() || isSending || isTranscribing || isRecording}
+          aria-label="Send message"
+        >
+          {isSending ? <Loader2 size={18} className="spin" /> : <Send size={17} />}
+          <span className="unified-send-label">Send</span>
+        </button>
+      </form>
+    </section>
   );
 }

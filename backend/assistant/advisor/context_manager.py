@@ -128,7 +128,12 @@ def _build_user_progress_context(user):
     return lines
 
 
-def assemble_advisor_context(user, user_message="", intent_result=None):
+def assemble_advisor_context(
+    user,
+    user_message="",
+    intent_result=None,
+    web_search_data=None,
+):
     """Build complete grounded context for the AI Business Advisor."""
     try:
         profile = user.business_profile
@@ -200,5 +205,27 @@ def assemble_advisor_context(user, user_message="", intent_result=None):
     if progress_lines:
         lines.append("")
         lines.extend(progress_lines)
+
+    if web_search_data and web_search_data.get("results"):
+        lines.append("")
+        lines.append(
+            "Real-Time Web Search Results (use for current facts/dates; "
+            "do not treat snippets as definitive legal proof; never fabricate URLs or dates):"
+        )
+        for idx, item in enumerate(web_search_data["results"], start=1):
+            tag = "[Official Gov Source]" if item.get("is_official") else "[Web Source]"
+            date_str = f" | Date: {item['published_date']}" if item.get("published_date") else ""
+            lines.append(
+                f"{idx}. {tag} {item['title']}{date_str}\n"
+                f"   URL: {item['url']}\n"
+                f"   Snippet: {item['snippet']}"
+            )
+    elif web_search_data and web_search_data.get("error") in {"timeout", "provider_error", "no_relevant_results"}:
+        lines.append("")
+        lines.append(
+            "Note: Real-time web search could not retrieve verified current results right now. "
+            "Provide general guidance from verified knowledge and clearly tell the user to check "
+            "the latest updates on the official .gov.in portal."
+        )
 
     return "\n".join(lines)

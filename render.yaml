@@ -44,3 +44,7 @@ services:
         value: gpt-6-luna
       - key: OPENAI_TRANSCRIBE_MODEL
         value: gpt-transcribe
+      - key: WEB_SEARCH_PROVIDER
+        value: tavily
+      - key: WEB_SEARCH_API_KEY
+        sync: false

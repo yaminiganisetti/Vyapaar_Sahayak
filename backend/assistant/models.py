@@ -61,6 +61,8 @@ class Message(models.Model):
         choices=Conversation.LANGUAGE_CHOICES,
         default="en",
     )
+    sources = models.JSONField(default=list, blank=True)
+    web_search_used = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

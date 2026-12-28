@@ -527,3 +527,106 @@ class AssistantAPITests(APITestCase):
             self.client.get(f"/api/assistant/action-plans/{plan_id}/").status_code,
             status.HTTP_404_NOT_FOUND,
         )
+
+    def test_web_search_decision_and_official_prioritization(self):
+        from assistant.advisor.web_search import (
+            process_search_results,
+            should_search_web,
+        )
+
+        # Definitional question should NOT trigger web search
+        self.assertFalse(should_search_web("What is MSME registration?"))
+        # Current/recent questions MUST trigger web search
+        self.assertTrue(should_search_web("What are the latest MSME schemes available in 2026?"))
+        self.assertTrue(should_search_web("Has GST registration eligibility changed recently?"))
+
+        raw = [
+            {
+                "title": "Blog summary",
+                "url": "https://exampleblog.com/msme-2026",
+                "snippet": "Some blog post about MSME.",
+                "published_date": "2026-01-10",
+            },
+            {
+                "title": "Ministry of MSME Official Schemes",
+                "url": "https://msme.gov.in/schemes",
+                "snippet": "Official MSME schemes and guidelines.",
+                "published_date": "2026-03-01",
+            },
+            {
+                "title": "Duplicate Blog",
+                "url": "https://exampleblog.com/msme-2026/",
+                "snippet": "Duplicate URL should be removed.",
+            },
+            {
+                "title": "Empty snippet item",
+                "url": "https://ignored.example.com",
+                "snippet": "",
+            },
+        ]
+        processed = process_search_results(raw, max_results=5)
+        self.assertEqual(len(processed), 2)
+        self.assertTrue(processed[0]["is_official"])
+        self.assertEqual(processed[0]["url"], "https://msme.gov.in/schemes")
+
+    @patch("assistant.views.generate_ai_response", return_value="Here are the latest MSME updates.")
+    @patch("assistant.views.perform_web_search")
+    def test_chat_uses_web_search_and_persists_sources(self, mock_search, _mock_gen):
+        mock_search.return_value = {
+            "used": True,
+            "provider": "tavily",
+            "query": "latest MSME schemes 2026 India",
+            "results": [
+                {
+                    "title": "Ministry of MSME — Official Notice",
+                    "url": "https://msme.gov.in/notice-2026",
+                    "domain": "msme.gov.in",
+                    "snippet": "Updated credit support guidelines for micro enterprises.",
+                    "published_date": "2026-04-01",
+                    "is_official": True,
+                }
+            ],
+            "error": None,
+        }
+
+        resp = self.client.post(
+            self.chat_url,
+            {
+                "message": "What are the latest MSME schemes available in 2026?",
+                "language": "en",
+                "source": "voice",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp.data["web_search_used"])
+        self.assertEqual(len(resp.data["sources"]), 1)
+        self.assertEqual(resp.data["sources"][0]["url"], "https://msme.gov.in/notice-2026")
+
+        # Reload conversation and confirm sources persisted on assistant message
+        conv_id = resp.data["conversation_id"]
+        conv = self.client.get(f"{self.conversations_url}{conv_id}/")
+        self.assertEqual(conv.status_code, status.HTTP_200_OK)
+        asst_msg = conv.data["messages"][1]
+        self.assertTrue(asst_msg["web_search_used"])
+        self.assertEqual(len(asst_msg["sources"]), 1)
+
+    @patch("assistant.views.generate_ai_response", return_value="General guidance while search is offline.")
+    @patch("assistant.views.perform_web_search")
+    def test_chat_still_succeeds_when_web_search_unavailable(self, mock_search, _mock_gen):
+        mock_search.return_value = {
+            "used": False,
+            "provider": "tavily",
+            "query": "GST changes",
+            "results": [],
+            "error": "provider_error",
+        }
+        resp = self.client.post(
+            self.chat_url,
+            {"message": "Has GST registration eligibility changed recently?", "language": "en"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(resp.data["web_search_used"])
+        self.assertEqual(resp.data["sources"], [])
+        self.assertEqual(resp.data["answer"], "General guidance while search is offline.")

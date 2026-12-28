@@ -244,12 +244,18 @@ def make_conversation_title(text, max_length=60):
     return f"{cleaned[: max_length - 3].rstrip()}..."
 
 
-def build_business_context(user, user_message="", intent_result=None):
+def build_business_context(
+    user,
+    user_message="",
+    intent_result=None,
+    web_search_data=None,
+):
     """Build a rich, rule-grounded business & regulatory context for the AI."""
     return assemble_advisor_context(
         user=user,
         user_message=user_message,
         intent_result=intent_result,
+        web_search_data=web_search_data,
     )
 
 
@@ -348,8 +354,9 @@ Voice & Formatting Rules:
 - Do NOT use markdown formatting symbols like **, *, #, |, backticks, or tables. If listing steps, use simple plain lines like "1. ..." or short flowing sentences.
 {style_rules}
 Accuracy & Safety Guardrails:
-- Ground your guidance in the verified eligibility facts and service details below. Never invent government fees, deadlines, or legal rules.
-- Naturally remind the user that final confirmation should be checked on the official .gov.in portal.
+- Ground your guidance in the verified eligibility facts, service details, and real-time web search results (when provided) below. Never invent government fees, deadlines, URLs, dates, or legal rules.
+- When Real-Time Web Search Results are provided, summarize key findings with dates where available and clearly note that official .gov.in confirmation is still recommended.
+- If web search results were unavailable or inconclusive, state that clearly instead of guessing recent changes.
 - Never claim Vyapaar Sahayak submits applications on the user's behalf.
 - Never ask for Aadhaar numbers, OTPs, passwords, or bank credentials.
 

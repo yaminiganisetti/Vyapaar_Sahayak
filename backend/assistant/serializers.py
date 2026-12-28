@@ -12,6 +12,8 @@ class MessageSerializer(serializers.ModelSerializer):
             "content",
             "source",
             "language",
+            "sources",
+            "web_search_used",
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]

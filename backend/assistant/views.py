@@ -25,6 +25,7 @@ from .advisor.intent_classifier import (
     classify_business_intent,
     get_off_topic_redirect,
 )
+from .advisor.web_search import perform_web_search, should_search_web
 from .models import ActionPlan, Conversation, Message
 from .serializers import (
     ActionPlanSerializer,
@@ -357,6 +358,8 @@ class ChatView(APIView):
 
         intent_result = classify_business_intent(cleaned_message, history=history)
         safety_warning = detect_sensitive_data(cleaned_message, language=warning_language)
+        web_search_data = {"used": False, "provider": "", "query": "", "results": [], "error": None}
+        search_attempted = False
 
         try:
             if not intent_result["is_business_related"]:
@@ -367,10 +370,16 @@ class ChatView(APIView):
                 )
                 answer = get_off_topic_redirect(redirect_lang)
             else:
+                if should_search_web(cleaned_message, intent_result=intent_result):
+                    search_attempted = True
+                    profile = getattr(request.user, "business_profile", None)
+                    web_search_data = perform_web_search(cleaned_message, profile=profile)
+
                 business_context = build_business_context(
                     request.user,
                     cleaned_message,
                     intent_result=intent_result,
+                    web_search_data=web_search_data if search_attempted else None,
                 )
                 answer = generate_ai_response(
                     message=cleaned_message,
@@ -418,6 +427,18 @@ class ChatView(APIView):
                     conversation.updated_at = timezone.now()
                     conversation.save(update_fields=["title", "language", "updated_at"])
 
+                sources_payload = [
+                    {
+                        "title": s["title"],
+                        "url": s["url"],
+                        "snippet": s["snippet"],
+                        "published_date": s.get("published_date", ""),
+                        "is_official": bool(s.get("is_official")),
+                        "domain": s.get("domain", ""),
+                    }
+                    for s in web_search_data.get("results", [])
+                ]
+
                 user_msg = Message.objects.create(
                     conversation=conversation,
                     role="user",
@@ -431,6 +452,8 @@ class ChatView(APIView):
                     content=answer,
                     source=source,
                     language=resolved_language,
+                    sources=sources_payload,
+                    web_search_used=bool(web_search_data.get("used")),
                 )
 
             response_payload = {
@@ -439,6 +462,8 @@ class ChatView(APIView):
                 "message": stored_user_text,
                 "answer": answer,
                 "language": resolved_language,
+                "sources": sources_payload,
+                "web_search_used": bool(web_search_data.get("used")),
                 "user_message": MessageSerializer(user_msg).data,
                 "assistant_message": MessageSerializer(assistant_msg).data,
                 "advisor_meta": {
@@ -446,6 +471,9 @@ class ChatView(APIView):
                     "intent": intent_result["intent"],
                     "category": intent_result["category"],
                     "suggested_actions": intent_result["suggested_actions"],
+                    "web_search_attempted": search_attempted,
+                    "web_search_used": bool(web_search_data.get("used")),
+                    "web_search_error": web_search_data.get("error"),
                 },
             }
             if safety_warning:
